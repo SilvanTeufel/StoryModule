@@ -119,8 +119,28 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Story|Net")
 	bool bTakeUIInput = true;
 
+	/** Replicated for the same reason as the camera: every machine holds its own player still. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Story|Net")
+	bool bBlockPlayerMovement = true;
+
+	/** Each machine restores its own input mode, so this has to travel with the scene. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Story|Net")
+	EStoryRestoreInputMode RestoreInputMode = EStoryRestoreInputMode::Auto;
+
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Story|Net")
 	int32 ZOrder = 100;
+
+	/**
+	 * The scene's camera setup, replicated because every machine frames the conversation for itself:
+	 * the avatars stand in the same places on all of them, but the camera is a local view and there
+	 * is nothing to replicate about where it ends up. Without these two a designer's cinematic scene
+	 * would play on the listen server and nowhere else.
+	 */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Story|Net")
+	bool bOverrideCameraSettings = false;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "Story|Net")
+	FStoryCameraSettings CameraSettings;
 
 	/** Fires on every machine whenever the replicated state moves. */
 	UPROPERTY(BlueprintAssignable, Category = "Story|Net")

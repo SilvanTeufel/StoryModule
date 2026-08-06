@@ -28,7 +28,12 @@ public class StoryModule : ModuleRules
 				"JsonUtilities",
 				"HTTP",
 
-				"DeveloperSettings"
+				"DeveloperSettings",
+
+				// FAnimNode_Slot lives here, and it is what gives a talking avatar its cross-fade:
+				// the single-node player a mesh gets from PlayAnimation() cannot blend between two
+				// sequences at all. Shipped runtime module, so the plugin stays standalone.
+				"AnimGraphRuntime"
 			}
 			);
 

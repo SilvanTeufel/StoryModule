@@ -8,6 +8,7 @@
 #include "Net/StoryPlayerComponent.h"
 #include "Settings/StoryModuleSettings.h"
 #include "StoryLog.h"
+#include "System/StoryStageSubsystem.h"
 
 #include "Blueprint/UserWidget.h"
 #include "Containers/Ticker.h"
@@ -314,6 +315,11 @@ void UStoryDirectorSubsystem::StartRequest(const FStoryScenePlayRequest& Request
 	Widget->AddToViewport(Request.ZOrder);
 	Widget->OnSceneFinished.AddDynamic(this, &UStoryDirectorSubsystem::HandleSceneFinished);
 
+	// Before ApplyInputMode, which is what pauses the world: spawning an actor from inside a paused
+	// frame trips a check in the tick task level, and the camera has to exist before the pause for
+	// the blend to have anything to blend to.
+	ApplySceneCamera(PC, Request);
+
 	ApplyInputMode(PC, Request);
 
 	if (Request.OpeningSound)
@@ -426,6 +432,13 @@ void UStoryDirectorSubsystem::TearDownActive()
 	}
 
 	RestoreInputMode(GetLocalPlayerController(World));
+
+	// After the input mode, because that is what un-pauses the world and the hand-back rides on a
+	// timer. This and the matching call in DetachNetSession are the only two points every way a
+	// scene can end passes through - a restore hung off OnSceneFinished would miss the hard cut in
+	// PlaySceneNow, ClearAll, Deinitialize and the shared-scene preempt, and each of those would
+	// leave the player looking through a cinematic camera with no way back.
+	RestoreSceneCamera();
 }
 
 void UStoryDirectorSubsystem::PlayNextQueued()
@@ -449,6 +462,18 @@ void UStoryDirectorSubsystem::ApplyInputMode(APlayerController* PC, const FStory
 		bRestoreShowCursor = PC->bShowMouseCursor;
 		PC->bShowMouseCursor = true;
 
+		// Decided here rather than at teardown: by then the request may already have been replaced
+		// by the next scene's, and "what did the game look like before this one" is only knowable
+		// now. Auto reads the cursor the game had, which is the one reliable tell between a
+		// first-person game (no cursor, GameOnly) and anything with a permanent HUD.
+		PendingRestoreInputMode = Request.RestoreInputMode;
+		if (PendingRestoreInputMode == EStoryRestoreInputMode::Auto)
+		{
+			PendingRestoreInputMode = bRestoreShowCursor
+				? EStoryRestoreInputMode::GameAndUI
+				: EStoryRestoreInputMode::GameOnly;
+		}
+
 		// GameAndUI rather than UIOnly so gameplay input (camera, movement) keeps working
 		// behind a conversation that is not meant to be modal.
 		FInputModeGameAndUI InputMode;
@@ -457,6 +482,30 @@ void UStoryDirectorSubsystem::ApplyInputMode(APlayerController* PC, const FStory
 		PC->SetInputMode(InputMode);
 
 		bInputModeChanged = true;
+		ScenePlayerController = PC;
+	}
+
+	if (Request.bBlockPlayerMovement && PC && !bMovementBlockedByUs)
+	{
+		// These are reference counts on the controller, not flags: every +1 has to be paired with
+		// exactly one -1, an unmatched +1 freezes the player permanently, and the count is shared
+		// with whatever else may be holding movement (cinematic mode, Sequencer). Hence both the
+		// guard against a double apply and the weak pointer - the restore has to land on the same
+		// controller, and the one we get at teardown can be null or a different one entirely.
+		//
+		// Look goes with move: a player who cannot walk but can still spin the view would be
+		// fighting the story camera for the whole scene.
+		PC->SetIgnoreMoveInput(true);
+		PC->SetIgnoreLookInput(true);
+
+		// A key held down when the scene opened would otherwise stay latched for its whole length
+		// and fire the moment control comes back.
+		PC->FlushPressedKeys();
+
+		ScenePlayerController = PC;
+		bMovementBlockedByUs = true;
+
+		OnSceneInputBlocked.Broadcast(true);
 	}
 
 	if (Request.bPauseGame && GetWorld())
@@ -466,8 +515,45 @@ void UStoryDirectorSubsystem::ApplyInputMode(APlayerController* PC, const FStory
 	}
 }
 
-void UStoryDirectorSubsystem::RestoreInputMode(APlayerController* PC)
+void UStoryDirectorSubsystem::ApplySceneCamera(APlayerController* PC, const FStoryScenePlayRequest& Request)
 {
+	const UStoryModuleSettings* Settings = UStoryModuleSettings::Get();
+
+	// Per-scene wins, otherwise the project default. A request that never touched the camera must
+	// not be able to switch off one the project turned on.
+	const FStoryCameraSettings CameraSettings = Request.bOverrideCameraSettings
+		? Request.CameraSettings
+		: (Settings ? Settings->DefaultCameraSettings : FStoryCameraSettings());
+
+	if (!CameraSettings.bEnabled)
+	{
+		return;
+	}
+
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+	{
+		Stage->BeginStoryCamera(this, CameraSettings, PC);
+	}
+}
+
+void UStoryDirectorSubsystem::RestoreSceneCamera()
+{
+	// Unconditional and idempotent: the settings that started it may already have been overwritten
+	// by the next scene's request, so "did this scene enable the camera" is not a question that can
+	// be answered here. The subsystem ignores an end for a camera it does not have.
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+	{
+		Stage->EndStoryCamera(this);
+	}
+}
+
+void UStoryDirectorSubsystem::RestoreInputMode(APlayerController* FallbackPC)
+{
+	// The controller the scene actually took, not whichever one the caller happened to find: this
+	// runs from teardown paths where the world is already going away and GetFirstPlayerController
+	// hands back null, and every restore below has to land on the same controller that was changed.
+	APlayerController* PC = ScenePlayerController.IsValid() ? ScenePlayerController.Get() : FallbackPC;
+
 	// Both halves are guarded by what we actually changed: a scene that never took input must
 	// not reset an input mode somebody else (a pause menu, an inventory) owns right now.
 	if (bInputModeChanged)
@@ -475,11 +561,60 @@ void UStoryDirectorSubsystem::RestoreInputMode(APlayerController* PC)
 		if (PC)
 		{
 			PC->bShowMouseCursor = bRestoreShowCursor;
-			PC->SetInputMode(FInputModeGameOnly());
+
+			// GameOnly is only right for a game that had no cursor to begin with. Handing it to one
+			// with a permanent HUD leaves a visible cursor under a permanent capture, and every HUD
+			// button in the project stops receiving mouse input for the rest of the level.
+			switch (PendingRestoreInputMode)
+			{
+			case EStoryRestoreInputMode::GameAndUI:
+			{
+				FInputModeGameAndUI InputMode;
+				InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+				PC->SetInputMode(InputMode);
+				break;
+			}
+
+			case EStoryRestoreInputMode::LeaveAlone:
+				// The project manages its own input modes; the cursor above is all we put back.
+				break;
+
+			case EStoryRestoreInputMode::GameOnly:
+			default:
+				PC->SetInputMode(FInputModeGameOnly());
+				break;
+			}
+
+			// Which mode a scene handed back is the first thing anyone asks when the HUD stops
+			// taking clicks afterwards, and it is not readable from the outside.
+			UE_LOG(LogStory, Verbose, TEXT("Story scene restored the input mode to %s (cursor %s)."),
+				PendingRestoreInputMode == EStoryRestoreInputMode::GameAndUI ? TEXT("GameAndUI")
+					: (PendingRestoreInputMode == EStoryRestoreInputMode::LeaveAlone ? TEXT("LeaveAlone") : TEXT("GameOnly")),
+				bRestoreShowCursor ? TEXT("shown") : TEXT("hidden"));
 		}
+
 		bInputModeChanged = false;
 		bRestoreShowCursor = false;
+		PendingRestoreInputMode = EStoryRestoreInputMode::GameOnly;
 	}
+
+	if (bMovementBlockedByUs)
+	{
+		// Exactly one decrement, on the controller that got the increment: an unmatched one is a
+		// player frozen for good, and the counter is shared with whatever else may be holding
+		// movement (cinematic mode, Sequencer).
+		if (PC)
+		{
+			PC->SetIgnoreMoveInput(false);
+			PC->SetIgnoreLookInput(false);
+		}
+
+		bMovementBlockedByUs = false;
+
+		OnSceneInputBlocked.Broadcast(false);
+	}
+
+	ScenePlayerController = nullptr;
 
 	if (bPausedByUs)
 	{
@@ -578,6 +713,10 @@ void UStoryDirectorSubsystem::AttachNetSession(AStoryNetSession* Session)
 	SharedRequest.SceneId = Session->State.SceneId;
 	SharedRequest.ZOrder = Session->ZOrder;
 	SharedRequest.bTakeUIInput = Session->bTakeUIInput;
+	SharedRequest.bBlockPlayerMovement = Session->bBlockPlayerMovement;
+	SharedRequest.RestoreInputMode = Session->RestoreInputMode;
+	SharedRequest.bOverrideCameraSettings = Session->bOverrideCameraSettings;
+	SharedRequest.CameraSettings = Session->CameraSettings;
 	SharedRequest.SyncMode = EStorySyncMode::Shared;
 	SharedRequest.Instigator = Session;
 	ActiveRequest = SharedRequest;
@@ -640,6 +779,10 @@ void UStoryDirectorSubsystem::AttachNetSession(AStoryNetSession* Session)
 			}), PlayerComponentRetrySeconds);
 	}
 
+	// Same order as the local path, and for the same reason: the camera is spawned before anything
+	// can pause the world.
+	ApplySceneCamera(PC, SharedRequest);
+
 	ApplyInputMode(PC, SharedRequest);
 
 	OnSceneStarted.Broadcast(SharedRequest.SceneId);
@@ -688,6 +831,10 @@ void UStoryDirectorSubsystem::DetachNetSession(AStoryNetSession* Session)
 	}
 
 	RestoreInputMode(GetLocalPlayerController(World));
+
+	// This path deliberately does not go through TearDownActive - it inlines its own teardown - so
+	// the camera hand-back has to be repeated here. Both calls are idempotent.
+	RestoreSceneCamera();
 
 	AttachedSession = nullptr;
 	LastAppliedSerial = -1;

@@ -2,7 +2,9 @@
 
 #include "Blueprint/StoryDialogueLibrary.h"
 
+#include "Actors/StoryAvatarActor.h"
 #include "System/StoryDirectorSubsystem.h"
+#include "System/StoryStageSubsystem.h"
 #include "Settings/StoryModuleSettings.h"
 #include "Widgets/StoryDialogueWidget.h"
 #include "LipSync/StoryLipSyncDriver.h"
@@ -217,6 +219,43 @@ bool UStoryDialogueLibrary::FindCharacterRow(UDataTable* CharacterTable, FName S
 // -------------------------------------------------------------------------------------------
 // Flags
 // -------------------------------------------------------------------------------------------
+
+AStoryAvatarActor* UStoryDialogueLibrary::FindStoryAvatar(const UObject* WorldContextObject, FName SpeakerId)
+{
+	if (const UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(WorldContextObject))
+	{
+		return Stage->FindAvatar(SpeakerId);
+	}
+
+	return nullptr;
+}
+
+void UStoryDialogueLibrary::BeginStoryCameraNow(const UObject* WorldContextObject,
+	const FStoryCameraSettings& CameraSettings, APlayerController* PlayerController)
+{
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(WorldContextObject))
+	{
+		// The subsystem itself is the owner, which is what stops a scene ending from taking a
+		// camera a Blueprint started away from it.
+		Stage->BeginStoryCamera(Stage, CameraSettings, PlayerController);
+	}
+}
+
+void UStoryDialogueLibrary::EndStoryCameraNow(const UObject* WorldContextObject)
+{
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(WorldContextObject))
+	{
+		Stage->EndStoryCamera(Stage);
+	}
+}
+
+void UStoryDialogueLibrary::FocusStoryCameraOnSpeaker(const UObject* WorldContextObject, FName SpeakerId)
+{
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(WorldContextObject))
+	{
+		Stage->FocusOnSpeaker(SpeakerId);
+	}
+}
 
 void UStoryDialogueLibrary::SetStoryFlag(const UObject* WorldContextObject, FName Flag, bool bSet)
 {

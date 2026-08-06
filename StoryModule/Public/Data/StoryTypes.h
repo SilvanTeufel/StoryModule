@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Data/StoryStageTypes.h"
 #include "Engine/DataTable.h"
 #include "Templates/SubclassOf.h"
 #include "UObject/SoftObjectPtr.h"
@@ -132,6 +133,34 @@ enum class EStorySyncMode : uint8
 	 * picks up at the line that is currently playing.
 	 */
 	Shared	UMETA(DisplayName = "Shared (server-authoritative)")
+};
+
+/**
+ * What the input mode goes back to when a scene that took it ends.
+ *
+ * A scene runs in GameAndUI with the cursor shown. Handing the game back a flat "game only" is right
+ * for a first-person game that had no cursor to begin with, and wrong for anything with a permanent
+ * HUD - an RTS handed GameOnly ends up with a visible cursor under a permanent capture, and every
+ * HUD button it owns stops receiving mouse input for the rest of the level.
+ */
+UENUM(BlueprintType)
+enum class EStoryRestoreInputMode : uint8
+{
+	/**
+	 * Put back what the game looked like it was using: GameAndUI when the cursor was already visible
+	 * before the scene, GameOnly when it was not. Right for both kinds of game without being told.
+	 */
+	Auto		UMETA(DisplayName = "Auto (match what the game had)"),
+
+	GameOnly	UMETA(DisplayName = "Game only"),
+
+	GameAndUI	UMETA(DisplayName = "Game and UI"),
+
+	/**
+	 * Do not touch the input mode at all. For a project that manages input modes itself and would
+	 * rather the scene kept its hands off; the cursor visibility is still restored.
+	 */
+	LeaveAlone	UMETA(DisplayName = "Leave alone")
 };
 
 /** Which minigame shape a row asks for when it does not name an explicit widget class. */
@@ -594,6 +623,23 @@ struct STORYMODULE_API FStoryScenePlayRequest
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story")
 	bool bTakeUIInput = true;
 
+	/** What the input mode goes back to afterwards. Only read when bTakeUIInput is set. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story", meta = (EditCondition = "bTakeUIInput"))
+	EStoryRestoreInputMode RestoreInputMode = EStoryRestoreInputMode::Auto;
+
+	/**
+	 * Hold the player still for the duration of the scene.
+	 *
+	 * The input mode above is deliberately GameAndUI so the conversation is not modal, which also
+	 * means the pawn can still be driven around underneath it - and a camera that is busy framing a
+	 * speaker while the player walks away is not a conversation, it is a tug of war. This gates
+	 * movement and look input on the controller and gives both back when the scene ends.
+	 *
+	 * It does not touch anything else: clicks and keys still reach the dialogue widget.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story")
+	bool bBlockPlayerMovement = true;
+
 	/** Pause the game (SetGamePaused) for the duration. Minigames still tick - widgets do. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story")
 	bool bPauseGame = false;
@@ -605,6 +651,18 @@ struct STORYMODULE_API FStoryScenePlayRequest
 	/** Optional one-shot when the scene opens. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story")
 	TObjectPtr<USoundBase> OpeningSound = nullptr;
+
+	/**
+	 * Use CameraSettings below instead of the project default. Off means "whatever Project Settings
+	 * -> Plugins -> Story Module says", which is what keeps a BP that only fills in a SceneId from
+	 * silently disabling a camera the project set up.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Camera")
+	bool bOverrideCameraSettings = false;
+
+	/** Only read when bOverrideCameraSettings is set. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Camera", meta = (EditCondition = "bOverrideCameraSettings"))
+	FStoryCameraSettings CameraSettings;
 
 	/** Who asked for this. Purely informational, forwarded to the finished delegate. */
 	UPROPERTY(BlueprintReadWrite, Category = "Story")

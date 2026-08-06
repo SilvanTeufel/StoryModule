@@ -42,6 +42,27 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Defaults", meta = (ClampMin = "1.0", ClampMax = "400.0"))
 	float DefaultCharactersPerSecond = 34.f;
 
+	// ---- Stage ------------------------------------------------------------------------------
+
+	/**
+	 * Camera behaviour for scenes that do not bring their own. Disabled out of the box: a scene
+	 * only takes the view target once somebody asks it to.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Stage")
+	FStoryCameraSettings DefaultCameraSettings;
+
+	/**
+	 * Let a character standing in the level take over from the on-screen portrait when an
+	 * AStoryAvatarActor is present for it. Turning this off keeps every conversation in the widget
+	 * without touching the level, which is the fastest way to A/B the two presentations.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Stage")
+	bool bUseWorldAvatars = true;
+
+	/** Portrait widget class used by an avatar that does not name its own. */
+	UPROPERTY(config, EditAnywhere, Category = "Stage")
+	TSoftClassPtr<class UStoryCharacterSlotWidget> DefaultAvatarSlotWidgetClass;
+
 	// ---- Minigames --------------------------------------------------------------------------
 
 	/**

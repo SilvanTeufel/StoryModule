@@ -13,6 +13,7 @@ class APlayerController;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStoryDirectorSceneStarted, FName, SceneId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStoryDirectorSceneFinished, FName, SceneId);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStorySceneInputBlocked, bool, bBlocked);
 
 /**
  * Owns the on-screen conversation for the local player.
@@ -97,6 +98,17 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Story|Director")
 	FOnStoryDirectorSceneFinished OnSceneFinished;
 
+	/**
+	 * Fires when a scene takes movement away from the player and again when it gives it back.
+	 *
+	 * The plugin holds the controller's ignore-move/ignore-look counters, which stops every pawn
+	 * that moves through AddMovementInput - but not one that writes its own transform in Tick, and
+	 * an RTS camera usually does exactly that. A game with such a pawn hangs one line off this and
+	 * freezes it itself; the plugin cannot know what that line is.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Story|Director")
+	FOnStorySceneInputBlocked OnSceneInputBlocked;
+
 	/** Convenience accessor; null on a dedicated server or before the game instance exists. */
 	static UStoryDirectorSubsystem* Get(const UObject* WorldContext);
 
@@ -130,6 +142,18 @@ private:
 	void ApplyInputMode(APlayerController* PC, const FStoryScenePlayRequest& Request);
 	void RestoreInputMode(APlayerController* PC);
 
+	/**
+	 * Hands the view target to the story camera for the scene, and gives it back afterwards.
+	 *
+	 * Deliberately sitting next to the input-mode pair, and called from exactly the same places:
+	 * those two are the only points that both the local and the shared path pass through on their
+	 * way in and out. There is no single delegate that covers every end of a scene - a hard cut
+	 * through PlaySceneNow and a ClearAll during shutdown broadcast nothing at all - so a camera
+	 * restore hung off OnSceneFinished would leave the player stuck in a cinematic view.
+	 */
+	void ApplySceneCamera(APlayerController* PC, const FStoryScenePlayRequest& Request);
+	void RestoreSceneCamera();
+
 	void OnLifetimeExpired();
 
 	UPROPERTY(Transient)
@@ -157,4 +181,17 @@ private:
 	bool bInputModeChanged = false;
 	bool bPausedByUs = false;
 	bool bRestoreShowCursor = false;
+
+	/** True while we are holding one increment of the controller's ignore-move/look counters. */
+	bool bMovementBlockedByUs = false;
+
+	/**
+	 * The controller the active scene took its input from. Every restore has to land on this one:
+	 * teardown runs from paths where the world is already going, and the controller the caller can
+	 * find there is often null and occasionally a different one.
+	 */
+	TWeakObjectPtr<APlayerController> ScenePlayerController;
+
+	/** Resolved at apply time, because Auto depends on what the game looked like before the scene. */
+	EStoryRestoreInputMode PendingRestoreInputMode = EStoryRestoreInputMode::GameOnly;
 };

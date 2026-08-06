@@ -7,6 +7,7 @@
 #include "Data/StoryTypes.h"
 #include "StoryDialogueWidget.generated.h"
 
+class AStoryAvatarActor;
 class UDataTable;
 class UTextBlock;
 class UBorder;
@@ -241,13 +242,55 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Slots")
 	TSubclassOf<UStoryCharacterSlotWidget> CharacterSlotClass;
 
+	/**
+	 * Pixel size of one on-screen portrait. Deliberately small: a character presented here is the
+	 * one *without* a body in the level, and it should read as an inset next to the conversation
+	 * rather than compete with the characters standing in the room.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Slots")
+	FVector2D ScreenPortraitSize = FVector2D(112.f, 112.f);
+
+	/** Which corner the on-screen portraits cluster in. Top-left by default. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Slots")
+	TEnumAsByte<EHorizontalAlignment> ScreenPortraitHAlign = HAlign_Left;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Slots")
+	TEnumAsByte<EVerticalAlignment> ScreenPortraitVAlign = VAlign_Top;
+
+	/** Distance of the portrait cluster from the edges of the screen. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Slots")
+	FMargin ScreenPortraitMargin = FMargin(24.f, 24.f, 0.f, 0.f);
+
 	/** Hard cap on simultaneous portraits. Participants beyond it get no slot and are logged. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Slots", meta = (ClampMin = "1", ClampMax = "8"))
 	int32 MaxCharacterSlots = 4;
 
+	/**
+	 * Present a character on its AStoryAvatarActor when the level has one for it, instead of giving
+	 * it a portrait in this widget. Characters without an avatar keep their on-screen portrait, so a
+	 * scene can put one speaker on a screen and stand the next one in the room.
+	 *
+	 * The text, the choices and the minigames stay here either way - only the face moves.
+	 * Turning this off keeps everything on screen without touching the level.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Slots")
+	bool bUseWorldAvatars = true;
+
 	/** Class used for each branch button. Defaults to UStoryChoiceEntryWidget. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Choices")
 	TSubclassOf<UStoryChoiceEntryWidget> ChoiceEntryClass;
+
+	/**
+	 * Size of the frame a hosted minigame is given, centred on screen. A minigame is a panel the
+	 * player works inside; stretched across the whole width it reads as the UI having changed
+	 * rather than as something opening inside the conversation.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Minigame")
+	FVector2D MinigameFrameSize = FVector2D(680.f, 420.f);
+
+	/** Nudges the minigame frame off dead centre. The default lifts it clear of the dialogue box. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Minigame")
+	FMargin MinigameFrameMargin = FMargin(0.f, 0.f, 0.f, 140.f);
 
 	/** Portraits every participant keeps, ordered as the slots panel lays them out. */
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "Story|Slots")
@@ -288,6 +331,12 @@ protected:
 
 	/** Builds a usable layout for whichever bindings the BP left out. */
 	void BuildFallbackLayout();
+
+	/**
+	 * Pushes the frame sizes onto whatever Size Box wraps the bound host, so the settings work for a
+	 * designer's own widget tree and not only for the built-in layout.
+	 */
+	void ApplyFrameSizes();
 
 	/** Bound to every choice entry; routes the index into PickChoice. */
 	UFUNCTION()
@@ -356,10 +405,30 @@ private:
 
 	void SetPlaybackState(EStoryPlaybackState NewState);
 
-	/** Collect participants of the loaded scene and hand each one a slot. */
+	/** Collect participants of the loaded scene and hand each one a slot - on screen or in the level. */
 	void PrepareCharacterSlots();
 
 	UStoryCharacterSlotWidget* AcquireSlot(int32 SlotIndex);
+
+	/** The slot an avatar in the level is hosting for this speaker, or null. */
+	UStoryCharacterSlotWidget* GetWorldSlotForSpeaker(FName InSpeakerId) const;
+
+	/**
+	 * Tell every avatar this scene engaged that it is over and forget them.
+	 *
+	 * Has to run on every path that ends a scene, and there are more of those than there are
+	 * broadcasts of OnSceneFinished - a widget torn out of the viewport mid-line only gets
+	 * NativeDestruct. An avatar left behind would keep a portrait lit and a voice-over playing in a
+	 * level nobody is having a conversation in any more.
+	 */
+	void ReleaseWorldAvatars();
+
+	/**
+	 * Speakers this scene is presenting in the level. Weak on purpose: an avatar can be streamed
+	 * out or destroyed mid-scene, and the only right answer to that is for the character to quietly
+	 * stop having a face.
+	 */
+	TMap<FName, TWeakObjectPtr<AStoryAvatarActor>> WorldAvatars;
 
 	bool LookupCharacter(FName InSpeakerId, FStoryCharacterRow& OutRow) const;
 

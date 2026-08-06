@@ -52,6 +52,10 @@ void FStoryLipSyncDriver::Bind(UMaterialInstanceDynamic* InMID, const FStoryLipS
 	MID = InMID;
 	Settings = InSettings;
 
+	// A rebind means a different character; the previous one's mirrors are not ours to write to
+	// any more. Whoever owns them re-registers after the rebind.
+	ExtraTargets.Reset();
+
 	// Seed off the instance name: two portraits on screen with the same material would otherwise
 	// draw identical jitter and flap in perfect lockstep, which reads as a single puppet.
 	const uint32 Seed = InMID ? GetTypeHash(InMID->GetFName()) : 0x9E3779B9u;
@@ -64,6 +68,25 @@ void FStoryLipSyncDriver::Bind(UMaterialInstanceDynamic* InMID, const FStoryLipS
 	}
 
 	ResetToRest();
+}
+
+void FStoryLipSyncDriver::AddExtraTarget(UMaterialInstanceDynamic* InMID)
+{
+	if (!InMID || InMID == MID.Get())
+	{
+		return;
+	}
+
+	ExtraTargets.AddUnique(InMID);
+
+	// Straight to the current state rather than waiting for the next tick: a mirror registered
+	// between lines would otherwise sit at whatever the material author left in the defaults.
+	PushToMaterial(InMID);
+}
+
+void FStoryLipSyncDriver::ClearExtraTargets()
+{
+	ExtraTargets.Reset();
 }
 
 void FStoryLipSyncDriver::StartSpeaking()
@@ -318,11 +341,34 @@ float FStoryLipSyncDriver::ApertureForViseme(EStoryViseme Viseme)
 
 void FStoryLipSyncDriver::PushParameters()
 {
-	UMaterialInstanceDynamic* Material = MID.Get();
+	// The portrait may be texture-only, or the widget may already be torn down. Both are normal -
+	// the driver keeps running so the state is correct if a MID is bound later.
+	PushToMaterial(MID.Get());
+
+	if (ExtraTargets.Num() == 0)
+	{
+		return;
+	}
+
+	// Reverse walk so a mirror whose actor has gone can be dropped in place rather than leaving a
+	// dead entry to be resolved every single frame for the rest of the scene.
+	for (int32 Index = ExtraTargets.Num() - 1; Index >= 0; --Index)
+	{
+		UMaterialInstanceDynamic* Extra = ExtraTargets[Index].Get();
+		if (!Extra)
+		{
+			ExtraTargets.RemoveAtSwap(Index);
+			continue;
+		}
+
+		PushToMaterial(Extra);
+	}
+}
+
+void FStoryLipSyncDriver::PushToMaterial(UMaterialInstanceDynamic* Material) const
+{
 	if (!Material)
 	{
-		// The portrait may be texture-only, or the widget may already be torn down. Both are
-		// normal - the driver keeps running so the state is correct if a MID is bound later.
 		return;
 	}
 

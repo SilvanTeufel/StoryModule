@@ -28,6 +28,20 @@ public:
 	/** Attach to a dynamic material instance. Safe to call with null to detach. */
 	void Bind(UMaterialInstanceDynamic* InMID, const FStoryLipSyncSettings& InSettings);
 
+	/**
+	 * Write the same parameters to a second material as well.
+	 *
+	 * One character can be on screen more than once - the portrait in the dialogue widget and a
+	 * screen prop standing in the level showing the same face - and both mouths have to move
+	 * together. Extra targets are held weakly and skipped once they go away, so an avatar that is
+	 * streamed out mid-line costs nothing.
+	 *
+	 * Cleared by Bind(), because a rebind means a different character.
+	 */
+	void AddExtraTarget(UMaterialInstanceDynamic* InMID);
+
+	void ClearExtraTargets();
+
 	/** Update the response curve / parameter names without rebinding the MID. */
 	void SetSettings(const FStoryLipSyncSettings& InSettings) { Settings = InSettings; }
 
@@ -75,7 +89,14 @@ public:
 private:
 	void PushParameters();
 
+	/** The per-material half of PushParameters; shared by the bound MID and every extra target. */
+	void PushToMaterial(UMaterialInstanceDynamic* Material) const;
+
 	TWeakObjectPtr<UMaterialInstanceDynamic> MID;
+
+	/** Mirrors of the same face elsewhere in the world. Usually empty. */
+	TArray<TWeakObjectPtr<UMaterialInstanceDynamic>> ExtraTargets;
+
 	FStoryLipSyncSettings Settings;
 
 	bool bSpeaking = false;

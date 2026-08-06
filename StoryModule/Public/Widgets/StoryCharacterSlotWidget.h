@@ -13,7 +13,12 @@ class UTextBlock;
 class UBorder;
 class UAudioComponent;
 class UMaterialInstanceDynamic;
+class USceneComponent;
+class USoundAttenuation;
 class USoundWave;
+
+/** Raised on every start and end of speech, so a level actor hosting this slot can react. */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStorySlotSpeakingChanged, bool, bIsSpeaking);
 
 /**
  * One participant's portrait inside the dialogue widget.
@@ -95,6 +100,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Story|Slot")
 	void SetActiveSpeaker(bool bInActive);
 
+	/**
+	 * Lay the portrait out for the surface it is drawn on.
+	 *
+	 * A slot inside the dialogue widget is a thumbnail beside the text: a fixed, modest size with
+	 * the name underneath it. A slot inside an avatar's widget component *is* the picture - the quad
+	 * in the world is the frame - so there the face has to fill the whole thing, with no padding, no
+	 * backing plate and no label eating the bottom of it.
+	 *
+	 * Only touches the programmatic layout. A BP that built its own widget tree keeps it; the size
+	 * and the name visibility still apply, because those are the parts a designer would expect to be
+	 * driven from the outside.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Story|Slot")
+	void ApplyPortraitPresentation(bool bFillFrame, bool bShowNameLabel, FVector2D PortraitSize);
+
 	/** Feed one revealed letter. The dialogue widget calls this from its typewriter. */
 	UFUNCTION(BlueprintCallable, Category = "Story|Slot")
 	void OnCharacterRevealed(int32 RevealedIndex, const FString& FullLine);
@@ -120,6 +140,64 @@ public:
 	/** Copy of the character row this slot was set up with. */
 	UFUNCTION(BlueprintPure, Category = "Story|Slot")
 	const FStoryCharacterRow& GetCharacterRow() const { return CharacterRow; }
+
+	// -- Hosted in the world -------------------------------------------------------------------
+	//
+	// A slot does not have to live inside the dialogue widget. AStoryCharacterActor puts one in a
+	// UWidgetComponent standing in the level, which is what lets a portrait hang on a wall while
+	// another character is a skeletal mesh in the same room. Everything below exists for that case
+	// and is inert for an on-screen portrait.
+
+	/**
+	 * Fires on every BeginSpeaking / EndSpeaking. The avatar actor uses it to switch its mesh
+	 * between the idle and the talking animation without the dialogue widget having to know that
+	 * a mesh is involved at all.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Story|Slot")
+	FOnStorySlotSpeakingChanged OnSlotSpeakingChanged;
+
+	/**
+	 * Play this character's voice-over at a point in the world rather than flat in 2D.
+	 * Null - the default, and what every on-screen portrait uses - restores the 2D playback.
+	 * Applies to the next line; a voice already playing is left alone.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Story|Slot")
+	void SetVoiceAttachment(USceneComponent* AttachTo, USoundAttenuation* Attenuation = nullptr);
+
+	/**
+	 * Write the lip-sync parameters to a second material as well, so the same face can be on a
+	 * screen prop in the level and in the widget at once. Dropped again by the next SetupCharacter.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Story|Slot")
+	void AddLipSyncMirror(UMaterialInstanceDynamic* MirrorMID);
+
+	/**
+	 * Hand the per-frame presentation work - the tint interpolation and the lip-sync driver - to
+	 * whoever owns this slot, instead of running it from NativeTick.
+	 *
+	 * This is not an optimisation, it is a correctness fix for the world-hosted case: a widget
+	 * inside a UWidgetComponent is only ticked as a side effect of being painted into its render
+	 * target, and that painting stops when the avatar is off screen or the game is paused. The
+	 * mouth would then freeze mid-viseme on the material, on the mirrored screen prop and on the
+	 * morph target - none of which are things the widget quad's visibility should decide.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Story|Slot")
+	void SetExternallyTicked(bool bInExternallyTicked) { bExternallyTicked = bInExternallyTicked; }
+
+	/** One frame of tint and lip sync. NativeTick calls this unless the slot is externally ticked. */
+	UFUNCTION(BlueprintCallable, Category = "Story|Slot")
+	void TickPresentation(float DeltaSeconds);
+
+	/** Smoothed mouth aperture, 0..1. For driving a morph target on a skeletal mesh. */
+	UFUNCTION(BlueprintPure, Category = "Story|Slot")
+	float GetMouthOpen() const { return LipSync.GetMouthOpen(); }
+
+	UFUNCTION(BlueprintPure, Category = "Story|Slot")
+	EStoryViseme GetViseme() const { return LipSync.GetViseme(); }
+
+	/** The current line's EmotionValue, so an Anim Blueprint can read it off the avatar. */
+	UFUNCTION(BlueprintPure, Category = "Story|Slot")
+	float GetEmotionValue() const { return CurrentEmotion; }
 
 protected:
 	UPROPERTY(meta = (BindWidgetOptional))
@@ -175,6 +253,16 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> VoiceComponent = nullptr;
 
+	/** Set while this slot lives in the world; the voice-over is then spatialised at this point. */
+	UPROPERTY(Transient)
+	TWeakObjectPtr<USceneComponent> VoiceAttachment;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> VoiceAttenuation = nullptr;
+
+	/** Last EmotionValue handed to BeginSpeaking, kept for Anim Blueprints reading off the avatar. */
+	float CurrentEmotion = 0.f;
+
 	/** Dynamic instance of the PortraitFlicker material, retuned per character. */
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> FlickerMID = nullptr;
@@ -183,6 +271,9 @@ private:
 
 	bool bSpeaking = false;
 	bool bActiveSpeaker = false;
+
+	/** See SetExternallyTicked. False for every on-screen portrait. */
+	bool bExternallyTicked = false;
 
 	/** Smoothed tint, so switching speakers fades rather than pops. */
 	FLinearColor CurrentTint = FLinearColor::White;
@@ -194,7 +285,24 @@ private:
 	UFUNCTION()
 	void HandleEnvelopeValue(const USoundWave* PlayingSoundWave, const float EnvelopeValue);
 
+	/**
+	 * Build and start the voice-over component. Split out of BeginSpeaking because a world-hosted
+	 * slot needs an attached, spatialised component while an on-screen portrait needs a flat 2D one,
+	 * and both have to bind the envelope delegate before Play() - see the comment inside.
+	 */
+	void StartVoice(USoundBase* VoiceOver);
+
 	void ApplyPortraitBrush();
+
+	/**
+	 * Writes the wanted size into the brush itself. UImage::SetDesiredSizeOverride is a Slate-only
+	 * pass-through with no backing UPROPERTY, so it is silently lost whenever it is called before
+	 * the widget has been realised - which is exactly when a layout is built.
+	 */
+	static void ApplyPortraitBrushSize(class UImage* Image, FVector2D Size);
+
+	/** How big the portrait asks to be. Set by ApplyPortraitPresentation, defaults to a thumbnail. */
+	FVector2D PortraitDrawSize = FVector2D(256.f, 256.f);
 
 	/** Instance the flicker overlay's material and scale its speed parameters for this character. */
 	void ApplyPortraitFlicker();

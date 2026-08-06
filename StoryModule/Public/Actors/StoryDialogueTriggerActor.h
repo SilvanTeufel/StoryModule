@@ -79,6 +79,14 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Scene")
 	bool bTakeUIInput = true;
 
+	/** What the input mode goes back to when the scene ends. See EStoryRestoreInputMode. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Scene", meta = (EditCondition = "bTakeUIInput"))
+	EStoryRestoreInputMode RestoreInputMode = EStoryRestoreInputMode::Auto;
+
+	/** Hold the player still while the scene is on screen. See FStoryScenePlayRequest. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Scene")
+	bool bBlockPlayerMovement = true;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Scene")
 	bool bPauseGame = false;
 
@@ -88,6 +96,23 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Scene", meta = (ClampMin = "0"))
 	int32 ZOrder = 100;
+
+	// -- Camera ---------------------------------------------------------------------------------
+
+	/**
+	 * Use this trigger's own camera setup instead of the project default (Project Settings ->
+	 * Plugins -> Story Module). Off means the project decides, which is what keeps a trigger that
+	 * only names a SceneId from switching off a camera the project turned on.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Camera")
+	bool bOverrideCameraSettings = false;
+
+	/**
+	 * Only read when bOverrideCameraSettings is set. Replicated to every client on a Shared scene,
+	 * because each machine frames the conversation with its own camera.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Camera", meta = (EditCondition = "bOverrideCameraSettings"))
+	FStoryCameraSettings CameraSettings;
 
 	/**
 	 * Shared (default) runs one conversation for the whole session: the server owns the progress,

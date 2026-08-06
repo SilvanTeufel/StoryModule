@@ -285,10 +285,14 @@ void AStoryDialogueTriggerActor::TriggerStory()
 	Request.SceneId = SceneId;
 	Request.ZOrder = ZOrder;
 	Request.bTakeUIInput = bTakeUIInput;
+	Request.RestoreInputMode = RestoreInputMode;
+	Request.bBlockPlayerMovement = bBlockPlayerMovement;
 	Request.bPauseGame = bPauseGame;
 	Request.MaxLifetimeSeconds = MaxLifetimeSeconds;
 	Request.OpeningSound = OpeningSound;
 	Request.SyncMode = SyncMode;
+	Request.bOverrideCameraSettings = bOverrideCameraSettings;
+	Request.CameraSettings = CameraSettings;
 	Request.Instigator = this;
 
 	if (SyncMode == EStorySyncMode::Shared)

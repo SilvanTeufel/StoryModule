@@ -122,7 +122,11 @@ void AStoryNetSession::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(AStoryNetSession, DialogueTable);
 	DOREPLIFETIME(AStoryNetSession, WidgetClass);
 	DOREPLIFETIME(AStoryNetSession, bTakeUIInput);
+	DOREPLIFETIME(AStoryNetSession, bBlockPlayerMovement);
+	DOREPLIFETIME(AStoryNetSession, RestoreInputMode);
 	DOREPLIFETIME(AStoryNetSession, ZOrder);
+	DOREPLIFETIME(AStoryNetSession, bOverrideCameraSettings);
+	DOREPLIFETIME(AStoryNetSession, CameraSettings);
 }
 
 void AStoryNetSession::BeginPlay()
@@ -221,7 +225,11 @@ void AStoryNetSession::BeginScene(const FStoryScenePlayRequest& Request)
 	DialogueTable = Request.DialogueTable;
 	WidgetClass = Request.WidgetClass;
 	bTakeUIInput = Request.bTakeUIInput;
+	bBlockPlayerMovement = Request.bBlockPlayerMovement;
+	RestoreInputMode = Request.RestoreInputMode;
 	ZOrder = Request.ZOrder;
+	bOverrideCameraSettings = Request.bOverrideCameraSettings;
+	CameraSettings = Request.CameraSettings;
 
 	Lines = UStoryDialogueLibrary::GetSceneLines(DialogueTable, Request.SceneId);
 

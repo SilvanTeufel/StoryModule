@@ -7,6 +7,8 @@
 #include "Data/StoryTypes.h"
 #include "StoryDialogueLibrary.generated.h"
 
+class APlayerController;
+class AStoryAvatarActor;
 class UDataTable;
 class UStoryDialogueWidget;
 class UStoryMinigameWidgetBase;
@@ -56,6 +58,28 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Story|Data")
 	static bool FindCharacterRow(UDataTable* CharacterTable, FName SpeakerId, FStoryCharacterRow& OutRow);
+
+	// -- Stage ----------------------------------------------------------------------------------
+
+	/** The avatar standing in for a speaker in this level, or null when it has no body here. */
+	UFUNCTION(BlueprintPure, Category = "Story|Stage", meta = (WorldContext = "WorldContextObject"))
+	static AStoryAvatarActor* FindStoryAvatar(const UObject* WorldContextObject, FName SpeakerId);
+
+	/**
+	 * Take the player's camera with the story rig outside of a dialogue scene - a set piece, an
+	 * establishing shot, a BP-driven cutscene. A camera started this way belongs to whoever called
+	 * it: a scene ending will not take it away, and it runs until EndStoryCameraNow.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Story|Stage", meta = (WorldContext = "WorldContextObject"))
+	static void BeginStoryCameraNow(const UObject* WorldContextObject, const FStoryCameraSettings& CameraSettings,
+		APlayerController* PlayerController);
+
+	UFUNCTION(BlueprintCallable, Category = "Story|Stage", meta = (WorldContext = "WorldContextObject"))
+	static void EndStoryCameraNow(const UObject* WorldContextObject);
+
+	/** Point the story camera at a speaker's avatar. Does nothing when no camera is up. */
+	UFUNCTION(BlueprintCallable, Category = "Story|Stage", meta = (WorldContext = "WorldContextObject"))
+	static void FocusStoryCameraOnSpeaker(const UObject* WorldContextObject, FName SpeakerId);
 
 	// -- Flags ----------------------------------------------------------------------------------
 

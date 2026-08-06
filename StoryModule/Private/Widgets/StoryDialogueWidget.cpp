@@ -2,6 +2,7 @@
 
 #include "Widgets/StoryDialogueWidget.h"
 
+#include "Actors/StoryAvatarActor.h"
 #include "Blueprint/StoryDialogueLibrary.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -28,6 +29,7 @@
 #include "StoryLog.h"
 #include "Styling/SlateColor.h"
 #include "System/StoryDirectorSubsystem.h"
+#include "System/StoryStageSubsystem.h"
 #include "Templates/SubclassOf.h"
 #include "Templates/UnrealTemplate.h"
 #include "Types/SlateEnums.h"
@@ -38,9 +40,6 @@ namespace StoryDialogueWidgetLocal
 {
 	/** Guard so a runaway SecondsPerCharacter can never turn the reveal loop into a hang. */
 	constexpr int32 MaxCharactersPerFrame = 4096;
-
-	/** The programmatic layout reserves this much height for a hosted minigame. */
-	constexpr float MinigameHostHeight = 340.f;
 
 	/**
 	 * Advancing is one long chain of direct calls: StartLineAtIndex -> BeginTypingCurrentLine ->
@@ -86,16 +85,29 @@ namespace StoryDialogueWidgetLocal
 			return;
 		}
 
+		// A slot that is the root of a UWidgetComponent also reports no parent, so the guard above
+		// would happily pull an avatar's portrait out of the level and into this panel - where it
+		// would draw, while the widget component it left behind went blank. A UUserWidget has
+		// exactly one parent. Only slots this widget created are ours to reparent.
+		if (Slot->GetOuter() != Panel->GetOuter() && Slot->GetTypedOuter<UStoryDialogueWidget>() == nullptr)
+		{
+			UE_LOG(LogStory, Error,
+				TEXT("StoryDialogueWidget: refusing to reparent slot '%s'; it belongs to something else."),
+				*Slot->GetName());
+			return;
+		}
+
 		if (UPanelSlot* PanelSlot = Panel->AddChild(Slot))
 		{
 			if (UHorizontalBoxSlot* BoxSlot = Cast<UHorizontalBoxSlot>(PanelSlot))
 			{
-				FSlateChildSize FillSize(ESlateSizeRule::Fill);
-				FillSize.Value = 1.f;
-				BoxSlot->SetSize(FillSize);
-				BoxSlot->SetHorizontalAlignment(HAlign_Fill);
-				BoxSlot->SetVerticalAlignment(VAlign_Fill);
-				BoxSlot->SetPadding(FMargin(6.f, 0.f, 6.f, 0.f));
+				// Automatic, not Fill: the portraits are a cluster of fixed-size thumbnails pinned
+				// to a corner now, so the row must be as wide as its contents rather than as wide
+				// as the screen.
+				BoxSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+				BoxSlot->SetHorizontalAlignment(HAlign_Left);
+				BoxSlot->SetVerticalAlignment(VAlign_Top);
+				BoxSlot->SetPadding(FMargin(0.f, 0.f, 8.f, 0.f));
 			}
 		}
 	}
@@ -175,7 +187,43 @@ void UStoryDialogueWidget::NativeConstruct()
 
 	StoryDialogueWidgetLocal::SetHostVisibility(MinigameHost, ESlateVisibility::Collapsed);
 
+	ApplyFrameSizes();
+
 	SetKeyboardFocus();
+}
+
+void UStoryDialogueWidget::ApplyFrameSizes()
+{
+	// Runs for a designer's tree as much as for the built-in one. Without this the frame sizes
+	// would only ever do anything in the fallback layout - a BP subclass would set MinigameFrameSize
+	// and watch nothing happen, with no diagnostic to work from.
+	auto SizeFrame = [](UPanelWidget* Host, FVector2D Size, const TCHAR* What)
+	{
+		if (!Host)
+		{
+			return;
+		}
+
+		USizeBox* Wrapper = Cast<USizeBox>(Host->GetParent());
+		if (!Wrapper)
+		{
+			UE_LOG(LogStory, Verbose,
+				TEXT("StoryDialogueWidget: %s is not inside a Size Box, so its frame size is not applied. Wrap it in one to use the setting."),
+				What);
+			return;
+		}
+
+		if (Size.X > 0.f)
+		{
+			Wrapper->SetWidthOverride(Size.X);
+		}
+		if (Size.Y > 0.f)
+		{
+			Wrapper->SetHeightOverride(Size.Y);
+		}
+	};
+
+	SizeFrame(MinigameHost, MinigameFrameSize, TEXT("MinigameHost"));
 }
 
 void UStoryDialogueWidget::NativeDestruct()
@@ -187,6 +235,11 @@ void UStoryDialogueWidget::NativeDestruct()
 	ClearChoices();
 	ClearMinigame();
 	SilenceAllSlots();
+
+	// The one teardown path that always runs. A widget pulled out of the viewport mid-line - a
+	// hard cut to another scene, a shared session detaching - never broadcasts anything, and an
+	// avatar that was not told would keep its portrait lit for the rest of the level.
+	ReleaseWorldAvatars();
 
 	Super::NativeDestruct();
 }
@@ -281,33 +334,23 @@ void UStoryDialogueWidget::BuildFallbackLayout()
 		return;
 	}
 
-	UBorder* Root = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("DialogueBorder"));
+	// An overlay, not a border, so the three things a scene puts on screen can be placed
+	// independently: the portraits pinned to a corner, the minigame in its own frame in the middle,
+	// and the dialogue box across the bottom. The old layout stacked all three in one column, which
+	// is why the portraits used to claim a full-width band above the text.
+	UOverlay* Root = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("DialogueRoot"));
 	if (!Root)
 	{
-		UE_LOG(LogStory, Error, TEXT("StoryDialogueWidget: could not construct the fallback root border."));
+		UE_LOG(LogStory, Error, TEXT("StoryDialogueWidget: could not construct the fallback root overlay."));
 		return;
 	}
 
-	Root->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.55f));
-	Root->SetPadding(FMargin(18.f, 14.f, 18.f, 14.f));
 	// The backdrop must not swallow clicks: they have to reach the user widget itself, which is
 	// where click-to-advance lives, while buttons nested below stay hit-testable.
 	Root->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-
-	if (!DialogueBorder)
-	{
-		DialogueBorder = Root;
-	}
-
 	WidgetTree->RootWidget = Root;
 
-	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("DialogueColumn"));
-	if (!Column)
-	{
-		return;
-	}
-
-	Root->SetContent(Column);
+	// -- Portraits: a small cluster in the corner ------------------------------------------------
 
 	if (!SlotsPanel)
 	{
@@ -315,16 +358,81 @@ void UStoryDialogueWidget::BuildFallbackLayout()
 		{
 			SlotsPanel = Portraits;
 
-			if (UVerticalBoxSlot* PortraitsSlot = Cast<UVerticalBoxSlot>(Column->AddChild(Portraits)))
+			// HitTestInvisible, not SelfHitTestInvisible: hittestability is inherited down the whole
+			// subtree, and PrepareCharacterSlots sets each slot to Visible. Protecting only the panel
+			// would leave the portraits themselves able to swallow a click meant for advancing.
+			Portraits->SetVisibility(ESlateVisibility::HitTestInvisible);
+
+			if (UOverlaySlot* PortraitsSlot = Cast<UOverlaySlot>(Root->AddChild(Portraits)))
 			{
-				FSlateChildSize FillSize(ESlateSizeRule::Fill);
-				FillSize.Value = 1.f;
-				PortraitsSlot->SetSize(FillSize);
-				PortraitsSlot->SetHorizontalAlignment(HAlign_Fill);
-				PortraitsSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 10.f));
+				// Automatic, not Fill: each portrait is a fixed-size thumbnail and the row is only
+				// as wide as the characters that are actually on screen.
+				PortraitsSlot->SetHorizontalAlignment(ScreenPortraitHAlign);
+				PortraitsSlot->SetVerticalAlignment(ScreenPortraitVAlign);
+				PortraitsSlot->SetPadding(ScreenPortraitMargin);
 			}
 		}
 	}
+
+	// -- Minigame: its own frame, centred --------------------------------------------------------
+
+	if (!MinigameHost)
+	{
+		USizeBox* HostBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("MinigameSizeBox"));
+		UOverlay* HostOverlay = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("MinigameHost"));
+
+		if (HostBox && HostOverlay)
+		{
+			// A fixed frame rather than a full-width band with a minimum height. A minigame is a
+			// panel the player works in, and one stretched across the screen reads as the whole UI
+			// having changed rather than as something opening inside the conversation.
+			HostBox->SetWidthOverride(FMath::Max(64.f, MinigameFrameSize.X));
+			HostBox->SetHeightOverride(FMath::Max(64.f, MinigameFrameSize.Y));
+			HostBox->SetContent(HostOverlay);
+			HostBox->SetVisibility(ESlateVisibility::Collapsed);
+			HostOverlay->SetVisibility(ESlateVisibility::Collapsed);
+			MinigameHost = HostOverlay;
+
+			if (UOverlaySlot* HostSlot = Cast<UOverlaySlot>(Root->AddChild(HostBox)))
+			{
+				HostSlot->SetHorizontalAlignment(HAlign_Center);
+				HostSlot->SetVerticalAlignment(VAlign_Center);
+				HostSlot->SetPadding(MinigameFrameMargin);
+			}
+		}
+	}
+
+	// -- Dialogue box: across the bottom ---------------------------------------------------------
+
+	UBorder* Box = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("DialogueBorder"));
+	if (!Box)
+	{
+		UE_LOG(LogStory, Error, TEXT("StoryDialogueWidget: could not construct the fallback dialogue border."));
+		return;
+	}
+
+	Box->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.55f));
+	Box->SetPadding(FMargin(18.f, 14.f, 18.f, 14.f));
+	Box->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+
+	if (!DialogueBorder)
+	{
+		DialogueBorder = Box;
+	}
+
+	if (UOverlaySlot* BoxSlot = Cast<UOverlaySlot>(Root->AddChild(Box)))
+	{
+		BoxSlot->SetHorizontalAlignment(HAlign_Fill);
+		BoxSlot->SetVerticalAlignment(VAlign_Bottom);
+	}
+
+	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("DialogueColumn"));
+	if (!Column)
+	{
+		return;
+	}
+
+	Box->SetContent(Column);
 
 	if (!SpeakerNameText)
 	{
@@ -371,28 +479,6 @@ void UStoryDialogueWidget::BuildFallbackLayout()
 				ChoicesSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
 				ChoicesSlot->SetHorizontalAlignment(HAlign_Fill);
 				ChoicesSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f));
-			}
-		}
-	}
-
-	if (!MinigameHost)
-	{
-		USizeBox* HostBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("MinigameSizeBox"));
-		UOverlay* HostOverlay = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("MinigameHost"));
-
-		if (HostBox && HostOverlay)
-		{
-			HostBox->SetMinDesiredHeight(StoryDialogueWidgetLocal::MinigameHostHeight);
-			HostBox->SetContent(HostOverlay);
-			HostBox->SetVisibility(ESlateVisibility::Collapsed);
-			HostOverlay->SetVisibility(ESlateVisibility::Collapsed);
-			MinigameHost = HostOverlay;
-
-			if (UVerticalBoxSlot* HostSlot = Cast<UVerticalBoxSlot>(Column->AddChild(HostBox)))
-			{
-				HostSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-				HostSlot->SetHorizontalAlignment(HAlign_Fill);
-				HostSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f));
 			}
 		}
 	}
@@ -572,6 +658,7 @@ void UStoryDialogueWidget::StopScene()
 	SilenceAllSlots();
 	ClearChoices();
 	ClearMinigame();
+	ReleaseWorldAvatars();
 
 	SetPlaybackState(EStoryPlaybackState::Finished);
 
@@ -633,6 +720,15 @@ UStoryCharacterSlotWidget* UStoryDialogueWidget::GetSlotForSpeaker(FName InSpeak
 		return nullptr;
 	}
 
+	// The level wins. A speaker is never in both places at once - PrepareCharacterSlots gives an
+	// avatar-backed character no on-screen slot at all - and that rule is load-bearing rather than
+	// tidy: a UUserWidget has exactly one parent, so a slot pulled into the dialogue tree would go
+	// blank inside the widget component it was drawn in.
+	if (UStoryCharacterSlotWidget* WorldSlot = GetWorldSlotForSpeaker(InSpeakerId))
+	{
+		return WorldSlot;
+	}
+
 	for (const TObjectPtr<UStoryCharacterSlotWidget>& CharacterSlot : CharacterSlots)
 	{
 		if (CharacterSlot && CharacterSlot->GetSpeakerId() == InSpeakerId)
@@ -652,35 +748,87 @@ void UStoryDialogueWidget::PrepareCharacterSlots()
 {
 	const int32 SlotCap = FMath::Clamp(MaxCharacterSlots, 1, 8);
 
-	// First appearance order is the authoring order a writer expects to see left to right. The cap
-	// is applied here rather than when the slots are handed out: an overflow speaker used to be
-	// written over whoever already held the last slot, which dropped that character - no portrait,
-	// no tint, no mouth for the rest of the scene - instead of the one that arrived too late.
-	TArray<FName> Participants;
-	TArray<FName> Dropped;
+	// First appearance order is the authoring order a writer expects to see left to right.
+	TArray<FName> AllParticipants;
 	for (const FStoryResolvedLine& Line : Lines)
 	{
 		const FName SpeakerId = Line.Row.SpeakerId;
 
-		if (SpeakerId.IsNone() || Participants.Contains(SpeakerId))
+		if (!SpeakerId.IsNone())
 		{
-			continue;
+			AllParticipants.AddUnique(SpeakerId);
+		}
+	}
+
+	// -- Split into "has a body in the level" and "gets a portrait here" -------------------------
+	//
+	// The cap only applies to the second group. An avatar costs no slot, so a scene with six
+	// speakers standing in the room is fine even at MaxCharacterSlots 4 - and the cap still stops
+	// the seventh portrait from writing over the first, which is what dropping a character looks
+	// like from the inside.
+
+	const UStoryModuleSettings* ModuleSettings = UStoryModuleSettings::Get();
+	const bool bAllowAvatars = bUseWorldAvatars && (!ModuleSettings || ModuleSettings->bUseWorldAvatars);
+	UStoryStageSubsystem* Stage = bAllowAvatars ? UStoryStageSubsystem::Get(this) : nullptr;
+
+	// Kept so avatars the previous scene used but this one does not can be told it is over.
+	TMap<FName, TWeakObjectPtr<AStoryAvatarActor>> PreviousAvatars = MoveTemp(WorldAvatars);
+	WorldAvatars.Reset();
+
+	TArray<FName> Participants;
+	TArray<FName> Dropped;
+
+	for (const FName& Candidate : AllParticipants)
+	{
+		FStoryCharacterRow CandidateRow;
+		const bool bHasRow = LookupCharacter(Candidate, CandidateRow);
+
+		if (Stage)
+		{
+			if (AStoryAvatarActor* Avatar = Stage->FindAvatar(Candidate))
+			{
+				if (!bHasRow)
+				{
+					// Not fatal - an avatar with a mesh and no portrait row still speaks and still
+					// animates - but it means no lip-sync material and no voice blips.
+					UE_LOG(LogStory, Warning,
+						TEXT("StoryDialogueWidget: avatar for speaker '%s' has no row in the character table."),
+						*Candidate.ToString());
+				}
+
+				Avatar->EnterScene(CandidateRow);
+				WorldAvatars.Add(Candidate, Avatar);
+				continue;
+			}
 		}
 
 		if (Participants.Num() < SlotCap)
 		{
-			Participants.Add(SpeakerId);
+			Participants.Add(Candidate);
 		}
 		else
 		{
-			Dropped.AddUnique(SpeakerId);
+			Dropped.AddUnique(Candidate);
+		}
+	}
+
+	for (const TPair<FName, TWeakObjectPtr<AStoryAvatarActor>>& Previous : PreviousAvatars)
+	{
+		if (WorldAvatars.Contains(Previous.Key))
+		{
+			continue;
+		}
+
+		if (AStoryAvatarActor* Avatar = Previous.Value.Get())
+		{
+			Avatar->LeaveScene();
 		}
 	}
 
 	for (const FName& Missing : Dropped)
 	{
 		UE_LOG(LogStory, Warning,
-			TEXT("StoryDialogueWidget: scene '%s' has more speakers than MaxCharacterSlots (%d); '%s' gets no portrait."),
+			TEXT("StoryDialogueWidget: scene '%s' has more on-screen speakers than MaxCharacterSlots (%d); '%s' gets no portrait."),
 			*SceneId.ToString(), SlotCap, *Missing.ToString());
 	}
 
@@ -784,6 +932,11 @@ void UStoryDialogueWidget::PrepareCharacterSlots()
 		// needs its tree built before it is realised, and dropping its speaker id keeps
 		// GetSlotForSpeaker from handing out a collapsed leftover from the previous scene.
 		CharacterSlot->SetupCharacter(Assigned, Row);
+
+		// A thumbnail with the name under it: this is the inset next to the conversation, not the
+		// character standing in the room.
+		CharacterSlot->ApplyPortraitPresentation(/*bFillFrame=*/ false, /*bShowNameLabel=*/ true, ScreenPortraitSize);
+
 		StoryDialogueWidgetLocal::AttachSlotToPanel(SlotsPanel, CharacterSlot);
 
 		CharacterSlot->SetActiveSpeaker(false);
@@ -804,6 +957,45 @@ void UStoryDialogueWidget::PrepareCharacterSlots()
 			CharacterSlots[Index]->SetVisibility(ESlateVisibility::Collapsed);
 		}
 	}
+
+	// Every speaker is standing in the level, so the portrait strip has nothing to show. Left
+	// visible it would still claim its share of the layout - the fallback gives it a Fill slot -
+	// and the dialogue box would sit at the bottom of an empty band.
+	if (SlotsPanel)
+	{
+		SlotsPanel->SetVisibility(HighestUsed >= 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
+}
+
+UStoryCharacterSlotWidget* UStoryDialogueWidget::GetWorldSlotForSpeaker(FName InSpeakerId) const
+{
+	if (InSpeakerId.IsNone())
+	{
+		return nullptr;
+	}
+
+	if (const TWeakObjectPtr<AStoryAvatarActor>* Found = WorldAvatars.Find(InSpeakerId))
+	{
+		if (const AStoryAvatarActor* Avatar = Found->Get())
+		{
+			return Avatar->GetSlotWidget();
+		}
+	}
+
+	return nullptr;
+}
+
+void UStoryDialogueWidget::ReleaseWorldAvatars()
+{
+	for (const TPair<FName, TWeakObjectPtr<AStoryAvatarActor>>& Pair : WorldAvatars)
+	{
+		if (AStoryAvatarActor* Avatar = Pair.Value.Get())
+		{
+			Avatar->LeaveScene();
+		}
+	}
+
+	WorldAvatars.Reset();
 }
 
 UStoryCharacterSlotWidget* UStoryDialogueWidget::AcquireSlot(int32 SlotIndex)
@@ -873,6 +1065,22 @@ void UStoryDialogueWidget::SilenceAllSlots()
 		{
 			CharacterSlot->EndSpeaking();
 			CharacterSlot->SetActiveSpeaker(false);
+		}
+	}
+
+	// The avatars too, and for the same reason the on-screen slots are here: this is the only path
+	// that stops a voice-over hard. A world-hosted speaker left out of it would keep talking over
+	// the next line, over the end of the scene, and - since its audio component is deliberately not
+	// self-destroying - over whatever comes after that.
+	for (const TPair<FName, TWeakObjectPtr<AStoryAvatarActor>>& Pair : WorldAvatars)
+	{
+		if (const AStoryAvatarActor* Avatar = Pair.Value.Get())
+		{
+			if (UStoryCharacterSlotWidget* WorldSlot = Avatar->GetSlotWidget())
+			{
+				WorldSlot->EndSpeaking();
+				WorldSlot->SetActiveSpeaker(false);
+			}
 		}
 	}
 }
@@ -950,6 +1158,15 @@ void UStoryDialogueWidget::StartLineAtIndex(int32 Index)
 	if (UStoryCharacterSlotWidget* CharacterSlot = GetSlotForSpeaker(Row.SpeakerId))
 	{
 		CharacterSlot->SetActiveSpeaker(true);
+	}
+
+	// The camera swings here rather than in BeginTypingCurrentLine: a move that waited for an LLM
+	// round trip would arrive after the character had already started talking, and the point of the
+	// move is to be looking at them when they do. A speaker with no avatar - a narrator, or a
+	// character presented on screen - leaves the framing where it is.
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+	{
+		Stage->FocusOnSpeaker(Row.SpeakerId);
 	}
 
 	if (SpeakerNameText)
@@ -1738,6 +1955,7 @@ void UStoryDialogueWidget::FinishExternalScene()
 	SilenceAllSlots();
 	ClearChoices();
 	ClearMinigame();
+	ReleaseWorldAvatars();
 
 	SetPlaybackState(EStoryPlaybackState::Finished);
 
@@ -1853,23 +2071,38 @@ void UStoryDialogueWidget::RequestGeneratedLine(int32 LineIndex)
 	}
 	Context.SpeakerName = StoryDialogueWidgetLocal::ResolveSpeakerLabel(Row.SpeakerId, SpeakerRow);
 
-	// Who is in the room matters as much as who is talking.
-	for (const TObjectPtr<UStoryCharacterSlotWidget>& CharacterSlot : CharacterSlots)
+	// Who is in the room matters as much as who is talking - and "in the room" is meant literally
+	// here, so the avatars standing in the level count exactly as much as the on-screen portraits.
+	// Leaving them out would quietly write half the cast out of every generated line.
+	auto AddParticipant = [&Context, &Row](const UStoryCharacterSlotWidget* CharacterSlot)
 	{
 		if (!CharacterSlot)
 		{
-			continue;
+			return;
 		}
 
 		const FName OtherId = CharacterSlot->GetSpeakerId();
 		if (OtherId.IsNone() || OtherId == Row.SpeakerId)
 		{
-			continue;
+			return;
 		}
 
 		const FStoryCharacterRow& OtherRow = CharacterSlot->GetCharacterRow();
-		Context.OtherParticipants.Add(FString::Printf(TEXT("%s: %s"),
+		Context.OtherParticipants.AddUnique(FString::Printf(TEXT("%s: %s"),
 			*StoryDialogueWidgetLocal::ResolveSpeakerLabel(OtherId, OtherRow), *OtherRow.Persona));
+	};
+
+	for (const TObjectPtr<UStoryCharacterSlotWidget>& CharacterSlot : CharacterSlots)
+	{
+		AddParticipant(CharacterSlot);
+	}
+
+	for (const TPair<FName, TWeakObjectPtr<AStoryAvatarActor>>& Pair : WorldAvatars)
+	{
+		if (const AStoryAvatarActor* Avatar = Pair.Value.Get())
+		{
+			AddParticipant(Avatar->GetSlotWidget());
+		}
 	}
 
 	Context.AuthoredLine = Row.Line.ToString();
@@ -1956,5 +2189,17 @@ void UStoryDialogueWidget::SetPlaybackState(EStoryPlaybackState NewState)
 	}
 
 	PlaybackState = NewState;
+
+	// A minigame or a choice prompt owns the cursor: the player is aiming at a target or reaching
+	// for a button, and a camera that swung with every mouse move would be fighting them for it.
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+	{
+		const bool bMouseBelongsToTheScene =
+			NewState == EStoryPlaybackState::Minigame ||
+			NewState == EStoryPlaybackState::AwaitingChoice;
+
+		Stage->SetCameraMouseSuppressed(bMouseBelongsToTheScene);
+	}
+
 	OnPlaybackStateChanged(NewState);
 }
