@@ -4,6 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+// EAnimationMode lives here and nowhere else, and PreviousAnimationMode below needs it by value.
+// A project build hides the omission - adaptive unity pulls the header in through a neighbouring
+// translation unit - and a standalone plugin build then fails on it. Include what you use.
+#include "Components/SkeletalMeshComponent.h"
 #include "Data/StoryTypes.h"
 #include "Data/StoryStageTypes.h"
 #include "StoryAvatarActor.generated.h"

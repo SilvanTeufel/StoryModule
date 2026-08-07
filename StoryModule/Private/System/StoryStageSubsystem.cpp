@@ -5,7 +5,12 @@
 #include "Actors/StoryAvatarActor.h"
 #include "Camera/StoryCameraActor.h"
 #include "Engine/Engine.h"
+// GetNumLocalPlayers needs the complete UGameInstance, and the derived-to-base cast from the
+// controller's pawn needs the complete APawn. A project build gets both through a neighbouring
+// translation unit; a standalone plugin build does not.
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Camera/PlayerCameraManager.h"
 #include "StoryLog.h"

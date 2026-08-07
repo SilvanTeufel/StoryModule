@@ -15,6 +15,8 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+// EMaterialDomain / MD_Surface, used by the screen-prop domain check below.
+#include "MaterialDomain.h"
 #include "Settings/StoryModuleSettings.h"
 #include "StoryLog.h"
 #include "System/StoryStageSubsystem.h"
