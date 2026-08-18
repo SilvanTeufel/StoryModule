@@ -29,6 +29,7 @@
 #include "StoryLog.h"
 #include "Styling/SlateColor.h"
 #include "System/StoryDirectorSubsystem.h"
+#include "System/StoryMediaSubsystem.h"
 #include "System/StoryStageSubsystem.h"
 #include "Templates/SubclassOf.h"
 #include "Templates/UnrealTemplate.h"
@@ -235,6 +236,7 @@ void UStoryDialogueWidget::NativeDestruct()
 	ClearChoices();
 	ClearMinigame();
 	SilenceAllSlots();
+	StopSceneMedia();
 
 	// The one teardown path that always runs. A widget pulled out of the viewport mid-line - a
 	// hard cut to another scene, a shared session detaching - never broadcasts anything, and an
@@ -247,6 +249,28 @@ void UStoryDialogueWidget::NativeDestruct()
 void UStoryDialogueWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+
+	// Outside the state switch on purpose: the clip is opened when the line starts and usually
+	// arrives while the typewriter is still running, so the state it lands in is Revealing.
+	if (!PendingMediaFocusTag.IsNone())
+	{
+		const UStoryMediaSubsystem* Media = UStoryMediaSubsystem::Get(this);
+
+		if (!Media || !Media->IsMediaBusy())
+		{
+			// It never got off the ground. Nothing to swing the camera at.
+			PendingMediaFocusTag = FName();
+		}
+		else if (Media->IsMediaPlaying())
+		{
+			if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+			{
+				Stage->SetCameraFocusOverride(Stage->FindTaggedActor(PendingMediaFocusTag));
+			}
+
+			PendingMediaFocusTag = FName();
+		}
+	}
 
 	switch (PlaybackState)
 	{
@@ -261,6 +285,34 @@ void UStoryDialogueWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
 		if (bExternallyDriven)
 		{
 			break;
+		}
+
+		// A line waiting out a clip does not count down at all until the clip is over; what is left
+		// of HoldRemaining then plays out as the beat between the end of the video and the next line.
+		if (bHoldingForMedia)
+		{
+			const UStoryMediaSubsystem* Media = UStoryMediaSubsystem::Get(this);
+
+			if (Media && Media->IsMediaBusy())
+			{
+				// An armed skip that stays armed forever turns the next stray click into a lost
+				// video. It goes back to asking on its own.
+				if (bMediaSkipArmed && MediaSkipArmSeconds > 0.f)
+				{
+					MediaSkipArmRemaining -= InDeltaTime;
+
+					if (MediaSkipArmRemaining <= 0.f)
+					{
+						bMediaSkipArmed = false;
+						UpdateMediaSkipHint();
+					}
+				}
+
+				break;
+			}
+
+			// The clip ran out on its own; nothing to stop.
+			ReleaseMediaHold(/*bStopClip=*/ false);
 		}
 
 		HoldRemaining -= InDeltaTime;
@@ -625,6 +677,13 @@ void UStoryDialogueWidget::Advance()
 
 	case EStoryPlaybackState::WaitingForInput:
 	case EStoryPlaybackState::Holding:
+		// A line waiting out a clip answers the click with the skip prompt instead of the next
+		// line, until the prompt has been answered twice.
+		if (HandleMediaSkipInput())
+		{
+			break;
+		}
+
 		ContinueAfterLine();
 		break;
 
@@ -659,6 +718,7 @@ void UStoryDialogueWidget::StopScene()
 	ClearChoices();
 	ClearMinigame();
 	ReleaseWorldAvatars();
+	StopSceneMedia();
 
 	SetPlaybackState(EStoryPlaybackState::Finished);
 
@@ -672,6 +732,7 @@ void UStoryDialogueWidget::ResetScene()
 	SilenceAllSlots();
 	ClearChoices();
 	ClearMinigame();
+	StopSceneMedia();
 
 	CurrentText.Reset();
 	RevealedCount = 0;
@@ -1146,6 +1207,11 @@ void UStoryDialogueWidget::StartLineAtIndex(int32 Index)
 		return;
 	}
 
+	// Before the text rather than after it: a clip that is meant to be running behind a line has to
+	// be opening while the line types itself out, not once it is finished. A row that generates its
+	// text through an LLM would otherwise start its video a round trip late.
+	ApplyLineCues(Row, RowName);
+
 	// Exactly one mouth moves at a time, so close the previous one before opening this one.
 	SilenceAllSlots();
 
@@ -1193,6 +1259,235 @@ void UStoryDialogueWidget::StartLineAtIndex(int32 Index)
 
 	CurrentText = Row.Line.ToString();
 	BeginTypingCurrentLine();
+}
+
+void UStoryDialogueWidget::ApplyLineCues(const FStoryLineRow& Row, FName RowName)
+{
+	bLineMediaCuePending = false;
+
+	if (Row.Media.Action != EStoryMediaAction::None)
+	{
+		if (Row.Media.Trigger == EStoryMediaTrigger::AfterInput)
+		{
+			// Held until the line has been read and acknowledged. ContinueAfterLine spends it.
+			bLineMediaCuePending = true;
+		}
+		else
+		{
+			RunMediaCue(Row.Media);
+		}
+	}
+
+	if (!Row.StageEvent.IsNone())
+	{
+		if (UStoryDirectorSubsystem* Director = UStoryDirectorSubsystem::Get(this))
+		{
+			Director->BroadcastStageEvent(Row.StageEvent, RowName);
+		}
+	}
+}
+
+void UStoryDialogueWidget::RunMediaCue(const FStoryMediaCue& Cue)
+{
+	// Deliberately runs on a driven widget too. A clip on a screen is presentation, and a shared
+	// scene that showed the video on one machine only would be two different scenes. What a driven
+	// widget does not do is let the clip decide when the line ends; that stays with whoever owns
+	// the progress (see OnLineFullyRevealed).
+	UStoryMediaSubsystem* Media = UStoryMediaSubsystem::Get(this);
+
+	if (!Media)
+	{
+		return;
+	}
+
+	Media->ApplyCue(Cue);
+
+	// The shot goes where the clip is, but not yet: the tag is armed here and spent in NativeTick,
+	// once the clip is really playing. See PendingMediaFocusTag.
+	PendingMediaFocusTag = (Cue.Action == EStoryMediaAction::Play && Media->IsMediaBusy())
+		? Cue.CameraFocusTag
+		: FName();
+
+	if (Cue.Action == EStoryMediaAction::Stop)
+	{
+		if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+		{
+			Stage->ClearCameraFocusOverride();
+		}
+	}
+
+	// Remembered so teardown knows what this scene started and whether it was asked to clean it up.
+	// Only Play and Stop touch it: a Pause is still the same clip, and forgetting it there would
+	// leave a paused frame on screen for the rest of the level.
+	if (Cue.Action == EStoryMediaAction::Play)
+	{
+		ActiveMediaCue = Cue;
+	}
+	else if (Cue.Action == EStoryMediaAction::Stop)
+	{
+		ActiveMediaCue = FStoryMediaCue();
+	}
+}
+
+bool UStoryDialogueWidget::FireDeferredMediaCue()
+{
+	if (!Lines.IsValidIndex(CurrentLineIndex))
+	{
+		return false;
+	}
+
+	const FStoryLineRow Row = Lines[CurrentLineIndex].Row;
+
+	RunMediaCue(Row.Media);
+
+	return BeginMediaHold(Row);
+}
+
+bool UStoryDialogueWidget::BeginMediaHold(const FStoryLineRow& Row)
+{
+	if (Row.Media.Action != EStoryMediaAction::Play || !Row.Media.bHoldLineUntilFinished
+		|| Row.Media.bLoop)
+	{
+		return false;
+	}
+
+	const UStoryMediaSubsystem* Media = UStoryMediaSubsystem::Get(this);
+
+	// Nothing opened, so there is nothing to wait for. Falling through is what keeps a scene
+	// playable on a machine whose decoder refused the file.
+	if (!Media || !Media->IsMediaBusy())
+	{
+		return false;
+	}
+
+	bHoldingForMedia = true;
+	bMediaSkipArmed = false;
+	HoldRemaining = FMath::Max(0.f, Row.HoldSeconds);
+
+	UpdateMediaSkipHint();
+
+	SetPlaybackState(EStoryPlaybackState::Holding);
+
+	return true;
+}
+
+bool UStoryDialogueWidget::HandleMediaSkipInput()
+{
+	if (!bHoldingForMedia)
+	{
+		return false;
+	}
+
+	const UStoryMediaSubsystem* Media = UStoryMediaSubsystem::Get(this);
+
+	// The clip finished between the last tick and this click. Let the click through: the player
+	// aimed it at a prompt that is already gone, and eating it would read as a dropped input.
+	if (!Media || !Media->IsMediaBusy())
+	{
+		ReleaseMediaHold(/*bStopClip=*/ false);
+		return false;
+	}
+
+	if (!bMediaSkipArmed)
+	{
+		bMediaSkipArmed = true;
+		MediaSkipArmRemaining = MediaSkipArmSeconds;
+		UpdateMediaSkipHint();
+
+		// Handled: this click bought the confirmation, not the skip.
+		return true;
+	}
+
+	ReleaseMediaHold(/*bStopClip=*/ true);
+
+	// Not handled, so the caller advances the line - which is what the player just asked for twice.
+	return false;
+}
+
+void UStoryDialogueWidget::UpdateMediaSkipHint()
+{
+	if (!ContinueHint)
+	{
+		return;
+	}
+
+	if (!bHoldingForMedia)
+	{
+		// Back to whatever the line itself wants. The hold is over, and "Skip Video" left standing
+		// over a line that is waiting for a plain click is an offer that no longer exists.
+		ContinueHint->SetText(ContinueHintText);
+		ContinueHint->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+
+	ContinueHint->SetText(bMediaSkipArmed ? MediaSkipConfirmText : MediaSkipHintText);
+
+	// HitTestInvisible so the hint itself never eats the click it is asking for.
+	ContinueHint->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
+void UStoryDialogueWidget::ReleaseMediaHold(bool bStopClip)
+{
+	if (!bHoldingForMedia)
+	{
+		return;
+	}
+
+	bHoldingForMedia = false;
+	bMediaSkipArmed = false;
+	MediaSkipArmRemaining = 0.f;
+	PendingMediaFocusTag = FName();
+
+	if (bStopClip)
+	{
+		if (UStoryMediaSubsystem* Media = UStoryMediaSubsystem::Get(this))
+		{
+			Media->StopMedia(ActiveMediaCue.FadeOutSeconds);
+		}
+
+		// The clip is not coming back, so neither is the cue that owned it.
+		ActiveMediaCue = FStoryMediaCue();
+	}
+
+	// The faces are the scene again, whether the clip ended or was skipped.
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+	{
+		Stage->ClearCameraFocusOverride();
+	}
+
+	UpdateMediaSkipHint();
+}
+
+void UStoryDialogueWidget::StopSceneMedia()
+{
+	bHoldingForMedia = false;
+	bMediaSkipArmed = false;
+	MediaSkipArmRemaining = 0.f;
+	PendingMediaFocusTag = FName();
+	bLineMediaCuePending = false;
+
+	// Every teardown path runs through here, including the ones that broadcast nothing, so this is
+	// the one place that can promise the camera is not left pointed at a clip that has stopped.
+	if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+	{
+		Stage->ClearCameraFocusOverride();
+	}
+
+	if (ActiveMediaCue.Action != EStoryMediaAction::Play || !ActiveMediaCue.bStopWhenSceneEnds)
+	{
+		// A clip the scene was told to leave running keeps going, but it is no longer this scene's
+		// to stop - clearing the cue is what stops a second teardown from reaching for it.
+		ActiveMediaCue = FStoryMediaCue();
+		return;
+	}
+
+	const float FadeOut = ActiveMediaCue.FadeOutSeconds;
+	ActiveMediaCue = FStoryMediaCue();
+
+	if (UStoryMediaSubsystem* Media = UStoryMediaSubsystem::Get(this))
+	{
+		Media->StopMedia(FadeOut);
+	}
 }
 
 void UStoryDialogueWidget::BeginTypingCurrentLine()
@@ -1385,6 +1680,19 @@ void UStoryDialogueWidget::OnLineFullyRevealed()
 		return;
 	}
 
+	// A line waiting out its own clip decides nothing else: bWaitForInput and HoldSeconds are both
+	// answers to "when does this line end", and the cue has already given a different one. The state
+	// is still Holding, so a click skips past the clip the way it skips past a hold.
+	bHoldingForMedia = false;
+
+	// A cue that is still waiting for the player has not opened anything yet, so there is nothing
+	// to hold on: the line goes to WaitingForInput below, and the click that leaves it is what
+	// fires the clip (see ContinueAfterLine).
+	if (!bLineMediaCuePending && BeginMediaHold(Row))
+	{
+		return;
+	}
+
 	if (Row.bWaitForInput)
 	{
 		SetPlaybackState(EStoryPlaybackState::WaitingForInput);
@@ -1440,6 +1748,19 @@ void UStoryDialogueWidget::ContinueAfterLine()
 	{
 		StopScene();
 		return;
+	}
+
+	// The single funnel for "this line is done", which is exactly when a cue that waited for the
+	// player is due: reached from the click in Advance() and from the Holding countdown alike.
+	if (bLineMediaCuePending)
+	{
+		bLineMediaCuePending = false;
+
+		if (FireDeferredMediaCue())
+		{
+			// The line is now waiting out the clip rather than ending.
+			return;
+		}
 	}
 
 	const FStoryLineRow Row = Lines[CurrentLineIndex].Row;

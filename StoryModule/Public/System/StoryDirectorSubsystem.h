@@ -14,6 +14,7 @@ class APlayerController;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStoryDirectorSceneStarted, FName, SceneId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStoryDirectorSceneFinished, FName, SceneId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStorySceneInputBlocked, bool, bBlocked);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnStoryStageEvent, FName, EventId, FName, RowName);
 
 /**
  * Owns the on-screen conversation for the local player.
@@ -108,6 +109,20 @@ public:
 	 */
 	UPROPERTY(BlueprintAssignable, Category = "Story|Director")
 	FOnStorySceneInputBlocked OnSceneInputBlocked;
+
+	/**
+	 * A line reached its FStoryLineRow::StageEvent. Everything a conversation wants to happen in
+	 * the level that the table cannot describe comes through here: a light change, a door, a shake.
+	 *
+	 * On the director rather than on the widget because the widget is rebuilt for every scene and a
+	 * level BP would have to re-bind each time. This one outlives the whole session.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Story|Director")
+	FOnStoryStageEvent OnStageEvent;
+
+	/** Raises OnStageEvent. Called by the playback loop; BP may use it for its own cues. */
+	UFUNCTION(BlueprintCallable, Category = "Story|Director")
+	void BroadcastStageEvent(FName EventId, FName RowName);
 
 	/** Convenience accessor; null on a dedicated server or before the game instance exists. */
 	static UStoryDirectorSubsystem* Get(const UObject* WorldContext);

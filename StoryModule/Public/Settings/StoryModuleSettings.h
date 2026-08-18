@@ -8,6 +8,8 @@
 #include "StoryModuleSettings.generated.h"
 
 class UDataTable;
+class UMaterialParameterCollection;
+class UMediaPlayer;
 class UStoryDialogueWidget;
 class UStoryMinigameWidgetBase;
 
@@ -71,6 +73,43 @@ public:
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Minigames")
 	TMap<EStoryMinigameKind, TSoftClassPtr<UStoryMinigameWidgetBase>> MinigameWidgetOverrides;
+
+	// ---- Media ------------------------------------------------------------------------------
+
+	/**
+	 * The MediaPlayer the story media cues drive. Point a MediaTexture at this same asset and the
+	 * clips a conversation opens show up wherever that texture is sampled.
+	 *
+	 * Empty is legal and means "no video": the subsystem makes a throwaway player so BP can still
+	 * bind something to it, and says so in the log once.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Media")
+	TSoftObjectPtr<UMediaPlayer> MediaPlayer;
+
+	/**
+	 * Collection carrying the fade, so a material can react to a clip coming and going without any
+	 * C++ here having to know which material that is. Empty skips the write entirely.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Media")
+	TSoftObjectPtr<UMaterialParameterCollection> MediaParameterCollection;
+
+	/** Scalar in the collection: 0 when nothing is showing, up to the cue's Opacity while it is. */
+	UPROPERTY(config, EditAnywhere, Category = "Media")
+	FName MediaOpacityParameter = TEXT("VideoOpacity");
+
+	/**
+	 * Scalar in the collection: 1 from the moment a clip is asked for until it is over. Distinct
+	 * from the opacity so a material can keep something lit through the fade at either end.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Media")
+	FName MediaPlayingParameter = TEXT("VideoPlaying");
+
+	/**
+	 * Spawn a MediaSoundComponent for the clip's own audio track. Off leaves it silent - the right
+	 * choice for a project that routes media audio through its own mix.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Media")
+	bool bPlayMediaAudio = true;
 
 	// ---- LLM (step 2, opt-in) ---------------------------------------------------------------
 

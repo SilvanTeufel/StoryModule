@@ -12,6 +12,7 @@
 class UMaterialInterface;
 class UTexture2D;
 class USoundBase;
+class UMediaSource;
 class UStoryMinigameWidgetBase;
 class UStoryDialogueWidget;
 
@@ -161,6 +162,47 @@ enum class EStoryRestoreInputMode : uint8
 	 * rather the scene kept its hands off; the cursor visibility is still restored.
 	 */
 	LeaveAlone	UMETA(DisplayName = "Leave alone")
+};
+
+/**
+ * What a line does to the story media player - the one film/video surface a scene can drive.
+ *
+ * There is exactly one player, deliberately: a conversation that could open a second clip on top
+ * of the first would have two of them fading against each other on the same surface, and nothing
+ * in a dialogue table says which one is meant to win. A Play on a line that is already showing a
+ * clip replaces it.
+ */
+UENUM(BlueprintType)
+enum class EStoryMediaAction : uint8
+{
+	/** Leave whatever is playing alone. The default, so an untouched row never disturbs a clip. */
+	None	UMETA(DisplayName = "Nothing"),
+	Play	UMETA(DisplayName = "Play (opens Media)"),
+	/** Fade out and close. Frees the decoder. */
+	Stop	UMETA(DisplayName = "Stop"),
+	/** Freeze on the current frame, keeping it on screen. */
+	Pause	UMETA(DisplayName = "Pause"),
+	Resume	UMETA(DisplayName = "Resume")
+};
+
+/** When a line's media cue fires. */
+UENUM(BlueprintType)
+enum class EStoryMediaTrigger : uint8
+{
+	/**
+	 * The moment the line starts, so the clip is already running while the line is being read.
+	 * Right for a clip that is scenery behind a conversation.
+	 */
+	OnLineStart	UMETA(DisplayName = "When the line starts"),
+
+	/**
+	 * Once the line has been read and the player has advanced past it.
+	 *
+	 * Right for a clip the line is asking for - "show me your memory" and then the memory. The
+	 * player gets to read the line first, and the clip is the answer to their click rather than
+	 * something that started while they were still reading the question.
+	 */
+	AfterInput	UMETA(DisplayName = "After the player advances the line")
 };
 
 /** Which minigame shape a row asks for when it does not name an explicit widget class. */
@@ -408,6 +450,133 @@ struct STORYMODULE_API FStoryMinigameConfig
 };
 
 // ---------------------------------------------------------------------------------------------
+// Media
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * What one line asks of the story media player.
+ *
+ * The plugin owns the playback and nothing else: it opens the clip, paces the fade and reports
+ * when it is over. Where the picture ends up is the project's business - a MediaTexture bound to
+ * the configured MediaPlayer, sampled by whatever material it likes - because a plugin that
+ * decided that would have to know what the scene looks like.
+ *
+ * The one thing it does reach into is a Material Parameter Collection: the fade has to be readable
+ * from a material that no C++ here has a handle on, and a collection is the only channel that
+ * works without one. Both the collection and the parameter names live in Project Settings ->
+ * Plugins -> Story Module; leaving them empty simply skips that write.
+ */
+USTRUCT(BlueprintType)
+struct STORYMODULE_API FStoryMediaCue
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
+	EStoryMediaAction Action = EStoryMediaAction::None;
+
+	/** When the cue fires. See EStoryMediaTrigger. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action != EStoryMediaAction::None", EditConditionHides))
+	EStoryMediaTrigger Trigger = EStoryMediaTrigger::OnLineStart;
+
+	/**
+	 * The clip. Soft on purpose - a table full of video rows would otherwise pull every clip in it
+	 * into memory the moment the DataTable loads.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	TSoftObjectPtr<UMediaSource> Media;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	bool bLoop = false;
+
+	/** Start this far into the clip. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (ClampMin = "0.0", EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	float StartSeconds = 0.f;
+
+	/** Playback rate. 1 is normal; not every decoder supports anything else. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (ClampMin = "0.1", ClampMax = "4.0", EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	float Rate = 1.f;
+
+	/** 0..1 the opacity parameter settles at while this clip runs. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (ClampMin = "0.0", ClampMax = "1.0", EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	float Opacity = 1.f;
+
+	/** Seconds spent fading up to Opacity. 0 cuts. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (ClampMin = "0.0", ClampMax = "20.0"))
+	float FadeInSeconds = 0.6f;
+
+	/** Seconds spent fading back to nothing when the clip ends or is stopped. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (ClampMin = "0.0", ClampMax = "20.0"))
+	float FadeOutSeconds = 0.8f;
+
+	/** Volume of the clip's own audio track. 0 keeps it silent under the dialogue. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (ClampMin = "0.0", ClampMax = "1.0", EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	float Volume = 1.f;
+
+	/**
+	 * Hold this line until the clip is over instead of advancing on the row's own terms.
+	 *
+	 * Overrides bWaitForInput and HoldSeconds for as long as the clip runs - a line that waited for
+	 * a click and one that waited for a video would both be waiting, and only one of them can
+	 * decide when the scene moves on. Clicking still skips ahead, and a looping clip is ignored
+	 * here because it would never release the line.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	bool bHoldLineUntilFinished = false;
+
+	/** Stop the clip when the scene ends. Off leaves it running into whatever comes next. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media")
+	bool bStopWhenSceneEnds = true;
+
+	/**
+	 * Actor tag the story camera frames for as long as the clip runs, instead of the speaker.
+	 *
+	 * A clip playing on something in the level is only worth playing if the camera is looking at
+	 * it, and the camera's own answer - frame whoever is talking - is the wrong one here. Place an
+	 * actor where the shot should end up, tag it, and name the tag: the rig turns to it and dollies
+	 * towards it exactly as it would towards a speaker, which is what carries the camera past the
+	 * characters rather than cutting around them. The speaker gets the framing back when the clip
+	 * ends, is skipped, or the scene does.
+	 *
+	 * Empty leaves the camera where it was, which is right for a clip on a surface the shot is
+	 * already pointed at.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	FName CameraFocusTag;
+
+	/**
+	 * Actor tag whose audio is faded down while the clip plays - the level's music, normally.
+	 *
+	 * Every UAudioComponent on an actor carrying the tag has its volume taken to DuckVolume in
+	 * lockstep with the clip fading up, and handed straight back as the clip fades out. Same curve,
+	 * same seconds, so the music leaves exactly as the picture arrives instead of on a timer of its
+	 * own that has to be kept in sync by hand.
+	 *
+	 * Volume only. Stopping the music is not something a plugin can do to an actor it knows nothing
+	 * about - a component stopped from outside fires OnAudioFinished, and a music player listening
+	 * for that to pick the next track would answer by starting one. Hang that off OnMediaStarted /
+	 * OnMediaEnded, which is what they are for.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	FName DuckAudioTag;
+
+	/** What the ducked audio is taken down to. 0 is silence. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (ClampMin = "0.0", ClampMax = "1.0", EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	float DuckVolume = 0.f;
+
+	/**
+	 * Pause the ducked audio once it has faded all the way down, and let it carry on when the clip
+	 * is over.
+	 *
+	 * Paused rather than stopped, deliberately. Stopping a component from outside fires its
+	 * OnAudioFinished, and a music player listening for that to pick the next track would answer a
+	 * stop by starting one - so the "silence" would be a new song at full volume. Pausing fires
+	 * nothing, and the track picks up where the video interrupted it instead of restarting.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	bool bPauseDuckedAudio = true;
+};
+
+// ---------------------------------------------------------------------------------------------
 // Lines
 // ---------------------------------------------------------------------------------------------
 
@@ -540,6 +709,24 @@ struct STORYMODULE_API FStoryLineRow : public FTableRowBase
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Line|Minigame")
 	FName MinigameLoseFlag;
+
+	// -- Media / events -------------------------------------------------------------------
+
+	/**
+	 * Film cue fired when this line starts. See FStoryMediaCue; Action = Nothing (the default)
+	 * leaves whatever is playing exactly as it is.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Line|Media")
+	FStoryMediaCue Media;
+
+	/**
+	 * Broadcast through UStoryDirectorSubsystem::OnStageEvent when this line starts.
+	 *
+	 * The escape hatch for everything the table cannot describe: a light change, a door, a shake.
+	 * A level BP binds the delegate once and switches on the name. Costs nothing when left empty.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Line|Event")
+	FName StageEvent;
 
 	// -- LLM ------------------------------------------------------------------------------
 

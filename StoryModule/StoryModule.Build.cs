@@ -30,6 +30,10 @@ public class StoryModule : ModuleRules
 
 				"DeveloperSettings",
 
+				// A line can open a video clip (FStoryMediaCue). MediaAssets is an engine runtime
+				// module, so this costs the plugin nothing in standalone-ness.
+				"MediaAssets",
+
 				// FAnimNode_Slot lives here, and it is what gives a talking avatar its cross-fade:
 				// the single-node player a mesh gets from PlayAnimation() cannot blend between two
 				// sequences at all. Shipped runtime module, so the plugin stays standalone.
@@ -43,7 +47,10 @@ public class StoryModule : ModuleRules
 				"Slate",
 				"SlateCore",
 				"InputCore",
-				"RenderCore"
+				"RenderCore",
+
+				// USynthComponent::SetVolumeMultiplier, for the media clip's own audio track.
+				"AudioMixer"
 			}
 			);
 	}

@@ -8,6 +8,7 @@
 #include "Data/StoryStageTypes.h"
 #include "StoryStageSubsystem.generated.h"
 
+class AActor;
 class APlayerController;
 class AStoryAvatarActor;
 class AStoryCameraActor;
@@ -84,6 +85,28 @@ public:
 	void FocusOnSpeaker(FName InSpeakerId);
 
 	/**
+	 * Frame this actor until the override is cleared, whoever is speaking.
+	 *
+	 * For the stretch of a scene that is not about a face - a video playing on something in the
+	 * level, a ship arriving. FocusOnSpeaker is ignored while it is set rather than fighting it:
+	 * every line change calls that, and an override the next line silently undid would be no
+	 * override at all.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Story|Stage")
+	void SetCameraFocusOverride(AActor* Target);
+
+	/** Hands the framing back to the current speaker. Safe when nothing was overridden. */
+	UFUNCTION(BlueprintCallable, Category = "Story|Stage")
+	void ClearCameraFocusOverride();
+
+	UFUNCTION(BlueprintPure, Category = "Story|Stage")
+	bool HasCameraFocusOverride() const { return bFocusOverridden; }
+
+	/** First actor in the world carrying this tag, or null. Empty tags never match. */
+	UFUNCTION(BlueprintPure, Category = "Story|Stage")
+	AActor* FindTaggedActor(FName Tag) const;
+
+	/**
 	 * Hand the mouse back to the scene: while this is set the camera stops letting the player
 	 * deflect the shot and eases whatever deflection is on it back out. The dialogue widget sets it
 	 * for as long as a minigame or a choice prompt owns the cursor.
@@ -125,6 +148,27 @@ private:
 
 	/** See SetCameraMouseSuppressed. Kept here so it survives a camera being rebuilt mid-scene. */
 	bool bMouseSuppressed = false;
+
+	/**
+	 * See SetCameraFocusOverride. Weak: it is an actor somebody placed in the level, and a level
+	 * that unloads it mid-scene must not keep the camera staring at a dangling pointer.
+	 */
+	TWeakObjectPtr<AActor> FocusOverride;
+
+	/** Whether an override is in force. See ClearCameraFocusOverride for why this is not the pointer. */
+	bool bFocusOverridden = false;
+
+	/** Whoever spoke last, so clearing the override can hand the framing straight back. */
+	FName LastFocusSpeaker;
+
+	/**
+	 * The shot the override was taken from. Clearing it drives the rig back here rather than
+	 * re-framing the speaker from wherever the override left the camera - see
+	 * AStoryCameraActor::ReturnToPose for why those are not the same thing.
+	 */
+	FVector PreOverrideLocation = FVector::ZeroVector;
+	FRotator PreOverrideRotation = FRotator::ZeroRotator;
+	bool bHasPreOverridePose = false;
 
 	/** Next-tick handle for the deferred release, and the blend-out handle for the destroy. */
 	FTimerHandle ReleaseTimer;

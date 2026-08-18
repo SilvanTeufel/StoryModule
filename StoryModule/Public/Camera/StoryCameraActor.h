@@ -66,6 +66,32 @@ public:
 	void ClearFocus();
 
 	/**
+	 * Retrace the way back to a pose, framing nothing on the journey.
+	 *
+	 * The way out of a shot the rig was pushed into by SetFocusLocation. Framing the speaker again
+	 * from there is not the same as undoing the move: a camera that travelled past the characters
+	 * to look at something behind them has them behind it now, so the pan back is a 180, and what
+	 * the player gets is the back of everybody's head sliding across the screen. This drives the
+	 * rig home instead - straight back along the way it came, with the rotation easing to what it
+	 * was - and only lets the normal framing take over once it has arrived.
+	 *
+	 * Ignores the focus entirely while it runs; the sway and the player's mouse deflection still
+	 * apply, so the move is not a dead slide.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Story|Camera")
+	void ReturnToPose(FVector WorldLocation, FRotator WorldRotation);
+
+	UFUNCTION(BlueprintPure, Category = "Story|Camera")
+	bool IsReturningToPose() const { return bReturningToPose; }
+
+	/** The rig pose: what the camera would be without the sway and the player's deflection. */
+	UFUNCTION(BlueprintPure, Category = "Story|Camera")
+	FVector GetRigLocation() const { return RigLocation; }
+
+	UFUNCTION(BlueprintPure, Category = "Story|Camera")
+	FRotator GetRigRotation() const { return RigRotation; }
+
+	/**
 	 * Stop reading the mouse for the moment, and let whatever deflection is on the shot ease out.
 	 *
 	 * Set while a minigame or a choice prompt is up: there the mouse belongs to the player's aim or
@@ -106,6 +132,9 @@ private:
 	void TickTravel(const FVector& FocusLocation, float DeltaSeconds);
 	void TickTurn(const FVector& FocusLocation, float DeltaSeconds);
 
+	/** Drives the rig home. See ReturnToPose. */
+	void TickReturn(float DeltaSeconds);
+
 	/** Width/height of the player's viewport, for the viewport-fraction aim test. 0 when unknown. */
 	float GetViewportAspect() const;
 
@@ -130,6 +159,12 @@ private:
 	bool bTravellingCloser = true;
 
 	bool bTurning = false;
+
+	/** See ReturnToPose. Named for the pose so it does not read as the mouse deflection's return. */
+	bool bReturningToPose = false;
+
+	FVector ReturnLocation = FVector::ZeroVector;
+	FRotator ReturnRotation = FRotator::ZeroRotator;
 
 	/** One frame of mouse travel turned into deflection, plus the ease back to centre. */
 	void TickMouseDeflection(float DeltaSeconds);

@@ -33,6 +33,10 @@ namespace StoryCameraLocal
 
 	/** Per-frame cursor travel accepted as deflection, in pixels. Anything more is a warp or a resize. */
 	constexpr float MaxMouseTravelPerFrame = 250.f;
+
+	/** How close ReturnToPose has to get before it hands the rig back to the normal framing. */
+	constexpr float ReturnArrivalDistance = 4.f;
+	constexpr float ReturnArrivalAngle = 0.4f;
 }
 
 AStoryCameraActor::AStoryCameraActor()
@@ -169,6 +173,9 @@ void AStoryCameraActor::SetFocusAvatar(AStoryAvatarActor* Avatar)
 
 void AStoryCameraActor::SetFocusLocation(FVector WorldLocation)
 {
+	// Something is being framed again, so the way home is no longer the plan.
+	bReturningToPose = false;
+
 	ExplicitFocus = WorldLocation;
 	bHasExplicitFocus = true;
 	FocusAvatar = nullptr;
@@ -216,16 +223,25 @@ void AStoryCameraActor::Tick(float DeltaSeconds)
 	// is let a hitch through, and a hitch must not teleport the rig - hence the clamp.
 	const float Dt = FMath::Clamp(DeltaSeconds, 0.f, StoryCameraLocal::MaxInterpStep);
 
-	FVector FocusLocation;
-	if (ResolveFocusLocation(FocusLocation))
+	if (bReturningToPose)
 	{
-		TickTravel(FocusLocation, Dt);
-		TickTurn(FocusLocation, Dt);
+		// Deliberately ahead of the focus, not merged with it: the whole point of the return is
+		// that nothing is being framed while it runs.
+		TickReturn(Dt);
 	}
 	else
 	{
-		bTravelling = false;
-		bTurning = false;
+		FVector FocusLocation;
+		if (ResolveFocusLocation(FocusLocation))
+		{
+			TickTravel(FocusLocation, Dt);
+			TickTurn(FocusLocation, Dt);
+		}
+		else
+		{
+			bTravelling = false;
+			bTurning = false;
+		}
 	}
 
 	TickMouseDeflection(Dt);
@@ -391,6 +407,75 @@ void AStoryCameraActor::TickMouseDeflection(float DeltaSeconds)
 		{
 			MousePitchOffset = 0.f;
 		}
+	}
+}
+
+void AStoryCameraActor::ReturnToPose(FVector WorldLocation, FRotator WorldRotation)
+{
+	ReturnLocation = WorldLocation;
+	ReturnRotation = WorldRotation.GetNormalized();
+
+	if (Settings.bKeepLevel)
+	{
+		ReturnRotation.Roll = 0.f;
+	}
+
+	bReturningToPose = true;
+}
+
+void AStoryCameraActor::TickReturn(float DeltaSeconds)
+{
+	// Reported as travelling for as long as it lasts, which is what keeps the sway at its
+	// reduced strength: this is a deliberate move, and full handheld noise on top of one reads
+	// as a wobble.
+	bTravelling = true;
+	bTurning = false;
+
+	if (DeltaSeconds <= 0.f)
+	{
+		return;
+	}
+
+	FVector Next = FMath::VInterpTo(RigLocation, ReturnLocation, DeltaSeconds,
+		FMath::Max(0.1f, Settings.MoveInterpSpeed));
+
+	if (Settings.MaxMoveSpeed > 0.f)
+	{
+		const FVector Step = Next - RigLocation;
+		const float MaxStep = Settings.MaxMoveSpeed * DeltaSeconds;
+
+		if (Step.SizeSquared() > FMath::Square(MaxStep))
+		{
+			Next = RigLocation + Step.GetSafeNormal() * MaxStep;
+		}
+	}
+
+	RigLocation = Next;
+
+	// Eased rather than held: the way out was a turn as well as a move, and arriving at the old
+	// spot still pointed at whatever the shot was pushed towards is only half a return.
+	RigRotation = FMath::RInterpTo(RigRotation, ReturnRotation, DeltaSeconds,
+		FMath::Max(0.1f, Settings.RotationInterpSpeed)).GetNormalized();
+
+	if (Settings.bKeepLevel)
+	{
+		RigRotation.Roll = 0.f;
+	}
+
+	// Both interps approach asymptotically, so the arrival is a tolerance rather than an equality -
+	// and the pose is snapped on the way out, or a fraction of a degree of leftover error would
+	// hand the framing back from somewhere that is not quite where the shot started.
+	const bool bArrived =
+		FVector::DistSquared(RigLocation, ReturnLocation) <= FMath::Square(StoryCameraLocal::ReturnArrivalDistance)
+		&& RigRotation.Equals(ReturnRotation, StoryCameraLocal::ReturnArrivalAngle);
+
+	if (bArrived)
+	{
+		RigLocation = ReturnLocation;
+		RigRotation = ReturnRotation;
+
+		bReturningToPose = false;
+		bTravelling = false;
 	}
 }
 

@@ -14,6 +14,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Camera/PlayerCameraManager.h"
 #include "StoryLog.h"
+#include "EngineUtils.h"
 #include "TimerManager.h"
 
 namespace StoryStageLocal
@@ -386,7 +387,14 @@ void UStoryStageSubsystem::DestroyCamera()
 
 void UStoryStageSubsystem::FocusOnSpeaker(FName InSpeakerId)
 {
-	if (!StoryCamera)
+	// Remembered even while overridden, so clearing the override can put the shot back on whoever
+	// has been talking through it rather than on whoever happened to speak before it started.
+	if (!InSpeakerId.IsNone())
+	{
+		LastFocusSpeaker = InSpeakerId;
+	}
+
+	if (!StoryCamera || bFocusOverridden)
 	{
 		return;
 	}
@@ -398,6 +406,97 @@ void UStoryStageSubsystem::FocusOnSpeaker(FName InSpeakerId)
 	{
 		StoryCamera->SetFocusAvatar(Avatar);
 	}
+}
+
+void UStoryStageSubsystem::SetCameraFocusOverride(AActor* Target)
+{
+	if (!Target)
+	{
+		ClearCameraFocusOverride();
+		return;
+	}
+
+	// Captured before the rig is pushed anywhere, and only for the first override of a run: a
+	// second one landing mid-shot must not record the shot the first one produced as "home".
+	if (!bFocusOverridden && StoryCamera)
+	{
+		PreOverrideLocation = StoryCamera->GetRigLocation();
+		PreOverrideRotation = StoryCamera->GetRigRotation();
+		bHasPreOverridePose = true;
+	}
+
+	FocusOverride = Target;
+	bFocusOverridden = true;
+
+	if (StoryCamera)
+	{
+		StoryCamera->SetFocusLocation(Target->GetActorLocation());
+	}
+}
+
+void UStoryStageSubsystem::ClearCameraFocusOverride()
+{
+	// Keyed off the flag rather than off the pointer: an override whose actor was destroyed
+	// mid-scene still has to hand the framing back, and a weak pointer that has gone null cannot
+	// tell that apart from never having been set.
+	if (!bFocusOverridden)
+	{
+		return;
+	}
+
+	bFocusOverridden = false;
+	FocusOverride.Reset();
+
+	// Straight back to the speaker rather than to nothing: the override is released mid-scene, and
+	// a camera left holding the shot it was pushed into would spend the rest of the conversation
+	// pointed at scenery. With nobody to go back to, the explicit point still has to go, or the
+	// camera keeps framing it for the same reason.
+	if (StoryCamera && !FindAvatar(LastFocusSpeaker))
+	{
+		StoryCamera->ClearFocus();
+	}
+
+	// The way back is the way out, reversed - not a fresh approach to the speaker from wherever the
+	// override parked the camera. The override can carry the rig past the characters, and framing
+	// them again from there means turning round and looking at their backs.
+	if (StoryCamera && bHasPreOverridePose)
+	{
+		StoryCamera->ReturnToPose(PreOverrideLocation, PreOverrideRotation);
+	}
+
+	bHasPreOverridePose = false;
+
+	// Queued behind the return: the rig ignores the focus until it is home, and then settles onto
+	// the speaker from the shot the scene started in.
+	FocusOnSpeaker(LastFocusSpeaker);
+}
+
+AActor* UStoryStageSubsystem::FindTaggedActor(FName Tag) const
+{
+	if (Tag.IsNone())
+	{
+		return nullptr;
+	}
+
+	const UWorld* World = GetWorld();
+
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	for (TActorIterator<AActor> It(const_cast<UWorld*>(World)); It; ++It)
+	{
+		if (It->ActorHasTag(Tag))
+		{
+			return *It;
+		}
+	}
+
+	UE_LOG(LogStory, Warning, TEXT("StoryStage: no actor in the level carries the tag '%s'."),
+		*Tag.ToString());
+
+	return nullptr;
 }
 
 void UStoryStageSubsystem::SetCameraMouseSuppressed(bool bSuppressed)

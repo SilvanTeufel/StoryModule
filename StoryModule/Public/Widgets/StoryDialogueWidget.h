@@ -229,6 +229,26 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Text", meta = (ClampMin = "0.0", ClampMax = "10.0"))
 	float VoiceTailSeconds = 2.5f;
 
+	// -- Media ---------------------------------------------------------------------------------
+
+	/**
+	 * Shown instead of the continue hint while a line is waiting out a video clip.
+	 *
+	 * Skipping is deliberately two clicks, not one. A clip runs with the same click-to-advance the
+	 * rest of the conversation uses, and a player tapping through dialogue would otherwise throw
+	 * the video away with the click they meant for the previous line - so the first click only
+	 * arms the skip, and says so.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Media")
+	FText MediaSkipHintText = NSLOCTEXT("StoryModule", "MediaSkipHint", "Skip Video");
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Media")
+	FText MediaSkipConfirmText = NSLOCTEXT("StoryModule", "MediaSkipConfirm", "Sure you want to skip?");
+
+	/** Seconds the armed skip stays armed before it goes back to asking. 0 keeps it armed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Media", meta = (ClampMin = "0.0", ClampMax = "30.0"))
+	float MediaSkipArmSeconds = 5.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Text")
 	FText ContinueHintText;
 
@@ -389,6 +409,42 @@ private:
 	/** Countdown in the Holding state. */
 	float HoldRemaining = 0.f;
 
+	/**
+	 * Set while the current line is waiting out a video clip it started (FStoryMediaCue::
+	 * bHoldLineUntilFinished). The Holding countdown does not run while it is up, so the line ends
+	 * when the clip does rather than on its own HoldSeconds.
+	 */
+	bool bHoldingForMedia = false;
+
+	/**
+	 * The camera target a running cue asked for, held until the clip is actually playing.
+	 *
+	 * Swinging the camera the moment the cue is issued would move the shot off the characters
+	 * while the line that triggers the clip is still being read and the sky is still empty - the
+	 * player watches the scene leave for a video that has not started. The clip takes a moment to
+	 * open; the camera waits for it.
+	 */
+	FName PendingMediaFocusTag;
+
+	/**
+	 * Set while the current line carries a cue that has not fired yet because it is waiting for
+	 * the player (EStoryMediaTrigger::AfterInput). Cleared the moment it fires, so a line cannot
+	 * start the same clip twice.
+	 */
+	bool bLineMediaCuePending = false;
+
+	/** First click on a skippable clip arms it; the second one takes it. See MediaSkipHintText. */
+	bool bMediaSkipArmed = false;
+
+	/** Counts the armed skip back down to unarmed. */
+	float MediaSkipArmRemaining = 0.f;
+
+	/**
+	 * The cue that started the clip this scene is showing, so teardown knows whether it was asked
+	 * to stop with the scene and how long the fade out is. Only meaningful while a clip runs.
+	 */
+	FStoryMediaCue ActiveMediaCue;
+
 	/** Guards against re-entrant advancing from inside a delegate. */
 	bool bAdvancing = false;
 
@@ -439,6 +495,39 @@ private:
 	int32 NextPlayableIndex(int32 FromIndex) const;
 
 	void StartLineAtIndex(int32 Index);
+
+	/** Fires the row's media cue and its stage event. Both are no-ops when the row leaves them empty. */
+	void ApplyLineCues(const FStoryLineRow& Row, FName RowName);
+
+	/** Runs one cue: opens/stops the clip and remembers what to clean up. */
+	void RunMediaCue(const FStoryMediaCue& Cue);
+
+	/**
+	 * Fires the current line's deferred cue and parks the line on it. Returns true when the line
+	 * is now waiting for the clip and the caller must not advance.
+	 */
+	bool FireDeferredMediaCue();
+
+	/**
+	 * Puts the line into the wait-for-the-clip state. Returns false when there is nothing to wait
+	 * for - a cue that did not open, a looping clip, or a row that never asked.
+	 */
+	bool BeginMediaHold(const FStoryLineRow& Row);
+
+	/** Stops a clip this scene started, if its cue asked to be stopped with the scene. */
+	void StopSceneMedia();
+
+	/**
+	 * The click that lands on a line waiting out a clip. Returns true when it was spent on the skip
+	 * prompt - arming it, or taking it - and the caller must not advance the line itself.
+	 */
+	bool HandleMediaSkipInput();
+
+	/** Puts the right prompt on the continue hint while a clip is holding the line. */
+	void UpdateMediaSkipHint();
+
+	/** Ends the wait: releases the gate, hands the camera back and stops the clip. */
+	void ReleaseMediaHold(bool bStopClip);
 	void BeginTypingCurrentLine();
 	void TickReveal(float DeltaSeconds);
 	void OnLineFullyRevealed();

@@ -904,6 +904,19 @@ void UStoryDirectorSubsystem::OnNetSessionStateChanged(AStoryNetSession* Session
 // Flags
 // -------------------------------------------------------------------------------------------
 
+void UStoryDirectorSubsystem::BroadcastStageEvent(FName EventId, FName RowName)
+{
+	if (EventId.IsNone())
+	{
+		return;
+	}
+
+	UE_LOG(LogStory, Verbose, TEXT("StoryDirector: stage event '%s' from row '%s'."),
+		*EventId.ToString(), *RowName.ToString());
+
+	OnStageEvent.Broadcast(EventId, RowName);
+}
+
 void UStoryDirectorSubsystem::SetStoryFlag(FName Flag, bool bSet)
 {
 	if (Flag.IsNone())
