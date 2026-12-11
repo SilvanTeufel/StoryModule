@@ -19,6 +19,9 @@
 
 namespace StoryCameraLocal
 {
+	/** Wie oft geprueft wird, ob uns das Blickziel noch gehoert. Siehe AStoryCameraActor::Tick. */
+	constexpr float ViewTargetCheckInterval = 0.25f;
+
 	/** A focus point closer than this has no usable direction; the rig holds instead of spinning. */
 	constexpr float MinFocusDistance = 1.f;
 
@@ -163,6 +166,17 @@ void AStoryCameraActor::ApplySettings(const FStoryCameraSettings& InSettings)
 
 void AStoryCameraActor::SetFocusAvatar(AStoryAvatarActor* Avatar)
 {
+	// Eine laufende Rueckfahrt wird hier ABSICHTLICH nicht abgebrochen.
+	//
+	// ClearCameraFocusOverride stellt genau diese Reihenfolge her: erst nach Hause, dann auf den
+	// Sprecher ("Queued behind the return"). Wer hier bReturningToPose loescht, kippt das um - die
+	// Kamera rahmt den Sprecher dann von dort, wo der Override sie geparkt hat, und das ist hinter
+	// ihnen: die Kamera dreht sich um und schaut auf deren Rueckseite.
+	//
+	// Stand hier einmal, um "die Kamerafahrt geht nicht" zu beheben. Die echte Ursache dafuer war
+	// eine andere: der einwandernde Pawn nahm der Story-Kamera das Blickziel weg. Siehe
+	// AStoryCameraActor::SetOwnsViewTarget.
+
 	FocusAvatar = Avatar;
 	bHasExplicitFocus = false;
 
@@ -286,6 +300,43 @@ void AStoryCameraActor::Tick(float DeltaSeconds)
 
 	SetActorLocationAndRotation(FinalLocation, FinalRotation);
 
+	// Das Blickziel zurueckholen, wenn es uns abhanden kommt. Siehe SetOwnsViewTarget: der Pawn
+	// wandert im Netzspiel erst nach dem Szenenstart ein und uebernimmt dabei die Sicht, und ohne
+	// das hier faehrt die Kamera die ganze Szene lang ins Leere, waehrend der Spieler durch den
+	// DefaultPawn auf einen stehenden Bildausschnitt schaut.
+	if (bOwnsViewTarget)
+	{
+		ViewTargetCheckTimer += Dt;
+
+		if (ViewTargetCheckTimer >= StoryCameraLocal::ViewTargetCheckInterval)
+		{
+			ViewTargetCheckTimer = 0.f;
+
+			APlayerController* PC = OwningController.Get();
+
+			// GetViewTarget liefert waehrend einer Blende schon das Ziel, eine laufende
+			// Uebernahme loest hier also nichts aus.
+			if (PC && PC->GetViewTarget() != this)
+			{
+				// Harter Schnitt statt Blende: zurueckgeholt wird binnen Sekundenbruchteilen
+				// nach dem Diebstahl, die Kamera steht also noch fast an derselben Stelle.
+				PC->SetViewTargetWithBlend(this, 0.f, VTBlend_Cubic);
+
+				if (PC->PlayerCameraManager)
+				{
+					PC->PlayerCameraManager->SetGameCameraCutThisFrame();
+				}
+
+				++ViewTargetReclaimCount;
+
+				UE_LOG(LogStory, Warning,
+					TEXT("[BlickzielDiag] Sicht zurueckgeholt (%d. Mal) - sie lag bei '%s'."),
+					ViewTargetReclaimCount,
+					PC->GetViewTarget() ? *PC->GetViewTarget()->GetName() : TEXT("keins"));
+			}
+		}
+	}
+
 	// A paused world does not update the player camera manager at all - UWorld::Tick skips it
 	// unless the controller opted into a full paused tick, which is protected and not ours to
 	// flip. Without this the rig would keep solving into a view nobody ever reads: the blend-in
@@ -303,6 +354,17 @@ void AStoryCameraActor::Tick(float DeltaSeconds)
 		{
 			PC->PlayerCameraManager->UpdateCamera(Dt);
 		}
+	}
+}
+
+void AStoryCameraActor::SetOwnsViewTarget(bool bOwns)
+{
+	bOwnsViewTarget = bOwns;
+	ViewTargetCheckTimer = 0.f;
+
+	if (!bOwns)
+	{
+		ViewTargetReclaimCount = 0;
 	}
 }
 
@@ -519,6 +581,27 @@ void AStoryCameraActor::TickTravel(const FVector& FocusLocation, float DeltaSeco
 	// The restart margin has to sit outside the arrival band, or a hysteresis of zero would have the
 	// rig stop at ArrivalEpsilon and immediately start again on the next frame.
 	const float RestartThreshold = FMath::Max(Hysteresis, ArrivalEpsilon * 2.f);
+
+	// [KameraDiag] Der Fahrpfad hat bisher NICHTS protokolliert. "Die Kamera faehrt nicht" liess
+	// sich deshalb nicht von "sie steht schon nah genug" unterscheiden - und genau das ist der
+	// haeufigere Fall: losgefahren wird erst jenseits von StopDistance + RestartThreshold.
+	// Gedrosselt auf eine Zeile je Sekunde, damit der Tick das Log nicht flutet.
+	DiagLogTimer += DeltaSeconds;
+	if (DiagLogTimer >= 1.f)
+	{
+		DiagLogTimer = 0.f;
+		// Zusaetzlich die echte Weltposition und das Blickziel: der Rig-Abstand allein konnte
+		// "Kamera faehrt" nicht von "Kamera faehrt, aber das Bild kommt von woanders" trennen.
+		const APlayerController* PC = OwningController.Get();
+		const AActor* Blickziel = PC ? PC->GetViewTarget() : nullptr;
+
+		UE_LOG(LogStory, Warning,
+			TEXT("[KameraDiag] Abstand=%.0f Fehler=%.0f faehrt=%d Actor=%s Blickziel=%s Welt=%s"),
+			Distance, Error, bTravelling ? 1 : 0,
+			*GetActorLocation().ToCompactString(),
+			Blickziel ? *Blickziel->GetName() : TEXT("keins"),
+			GetWorld() ? *GetWorld()->GetName() : TEXT("keine"));
+	}
 
 	if (!bTravelling)
 	{

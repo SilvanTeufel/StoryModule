@@ -485,6 +485,16 @@ struct STORYMODULE_API FStoryMediaCue
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
 	TSoftObjectPtr<UMediaSource> Media;
 
+	/**
+	 * Overrides the widget's "skip" prompt while this clip is holding the scene.
+	 *
+	 * The prompt names what is being skipped, and that is a property of the clip rather than of
+	 * the conversation: the same dialogue widget shows a memory in one scene and a recording in
+	 * the next. Empty keeps whatever the widget itself is set to.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
+	FText SkipHintText;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Media", meta = (EditCondition = "Action == EStoryMediaAction::Play", EditConditionHides))
 	bool bLoop = false;
 

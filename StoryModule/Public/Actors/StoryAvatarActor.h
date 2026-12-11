@@ -209,6 +209,26 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Avatar|Animation", meta = (ClampMin = "0.0", ClampMax = "4.0"))
 	float MouthMorphScale = 1.f;
 
+	/**
+	 * Keeps an unanimated mesh alive: a slow breath and sway, and a stronger motion while the
+	 * character speaks.
+	 *
+	 * This exists because a dialogue plugin should not require the customer to supply animation
+	 * assets before a character stops looking like a statue. It is deliberately a **fallback** -
+	 * it only runs when nothing else drives the mesh (no idle animation, no Anim Blueprint), so
+	 * authored animation is never fought over.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Avatar|Animation")
+	bool bProceduralMotionWhenUnanimated = true;
+
+	/** Centimetres of breathing rise and degrees of sway while idle. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Avatar|Animation", meta = (ClampMin = "0.0", ClampMax = "10.0"))
+	float IdleMotionAmount = 1.0f;
+
+	/** How much more moves while speaking. 1 = same as idle. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Avatar|Animation", meta = (ClampMin = "1.0", ClampMax = "8.0"))
+	float SpeakMotionAmount = 3.2f;
+
 	/** Bone/socket the camera centres on. Falls back to the FocusPoint component when missing. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Avatar|Animation")
 	FName FocusSocket = TEXT("head");
@@ -268,6 +288,21 @@ private:
 
 	/** Smoothed 0..1 idle-to-speak position, only used when Animation.SpeakBlendSpace is set. */
 	float BlendSpaceAlpha = 0.f;
+
+	/**
+	 * Where the mesh sits before the procedural motion offsets it, captured once.
+	 *
+	 * Caching matters: offsetting a transform that already carries last frame's offset drifts the
+	 * character across the room over a long scene.
+	 */
+	bool bMeshRestCaptured = false;
+	FVector MeshRestLocation = FVector::ZeroVector;
+	FRotator MeshRestRotation = FRotator::ZeroRotator;
+	float ProceduralPhase = 0.f;
+	float ProceduralSpeakBlend = 0.f;
+
+	/** Breath and sway for a mesh nothing else animates. Returns false when something else drives it. */
+	bool TickProceduralMotion(float DeltaSeconds);
 
 	/** What the mesh was running before the plugin's anim instance was installed, so it can go back. */
 	bool bAnimationModeCaptured = false;

@@ -119,10 +119,16 @@ TArray<FStoryResolvedLine> UStoryDialogueLibrary::GetSceneLines(UDataTable* Dial
 			// A row with no text, no minigame and no branch is an authoring slip (usually a
 			// half-filled row left over from a paste), not a silent beat. Skipping it keeps it
 			// from eating a click at runtime.
+			//
+			// A media cue counts as content: a textless row that opens a clip is exactly how a
+			// silent film beat is written - the scene holds on it, the camera swings to the
+			// screen and nobody speaks until the clip is over. Without this the whole beat was
+			// dropped here and the cue never reached the widget, so the video never started.
 			const bool bHasText = !Row.Line.IsEmpty();
 			const bool bHasMinigame = (Row.Minigame != EStoryMinigameKind::None) || (Row.MinigameClass != nullptr);
 			const bool bHasChoices = Row.Choices.Num() > 0;
-			if (!bHasText && !bHasMinigame && !bHasChoices)
+			const bool bHasMedia = Row.Media.Action != EStoryMediaAction::None;
+			if (!bHasText && !bHasMinigame && !bHasChoices && !bHasMedia)
 			{
 				return;
 			}

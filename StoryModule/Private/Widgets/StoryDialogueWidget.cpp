@@ -15,6 +15,7 @@
 #include "Components/SizeBox.h"
 #include "Components/SlateWrapperTypes.h"
 #include "Components/TextBlock.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Data/StoryProgression.h"
@@ -263,9 +264,19 @@ void UStoryDialogueWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
 		}
 		else if (Media->IsMediaPlaying())
 		{
-			if (UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this))
+			// [FokusDiag] Der Kameraschwenk zum Clip blieb aus und der Pfad protokolliert nichts,
+			// also liess sich "Tag nie eingeloest" nicht von "eingeloest, Kamera faehrt trotzdem
+			// nicht" unterscheiden. Warning, damit es ohne Verbose-Schalter im Logfile landet.
+			UStoryStageSubsystem* Stage = UStoryStageSubsystem::Get(this);
+			AActor* Ziel = Stage ? Stage->FindTaggedActor(PendingMediaFocusTag) : nullptr;
+
+			UE_LOG(LogStory, Warning, TEXT("[FokusDiag] Tag=%s Buehne=%d Ziel=%s"),
+				*PendingMediaFocusTag.ToString(), Stage ? 1 : 0,
+				Ziel ? *Ziel->GetName() : TEXT("keins"));
+
+			if (Stage)
 			{
-				Stage->SetCameraFocusOverride(Stage->FindTaggedActor(PendingMediaFocusTag));
+				Stage->SetCameraFocusOverride(Ziel);
 			}
 
 			PendingMediaFocusTag = FName();
@@ -1404,8 +1415,45 @@ bool UStoryDialogueWidget::HandleMediaSkipInput()
 	return false;
 }
 
+void UStoryDialogueWidget::ApplyMediaHoldBoxSize(bool bHolding)
+{
+	// Der Kasten haengt in einem punktverankerten Canvas-Slot fester Groesse. Waehrend eines
+	// Clips steht nur der Skip-Hinweis darin, und 920x170 verdecken davon mehr Film als noetig.
+	if (!DialogueBorder || MediaHoldBoxSize.IsNearlyZero())
+	{
+		return;
+	}
+
+	UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(DialogueBorder->Slot);
+
+	if (!CanvasSlot)
+	{
+		return;
+	}
+
+	if (bHolding)
+	{
+		// Nur beim ERSTEN Halt merken - ein zweiter wuerde sonst die verkleinerte Groesse als
+		// Ausgangsgroesse aufzeichnen und der Kasten kaeme nie wieder auf seine volle Breite.
+		if (!bHasDialogueBoxSizeBeforeHold)
+		{
+			DialogueBoxSizeBeforeHold = CanvasSlot->GetSize();
+			bHasDialogueBoxSizeBeforeHold = true;
+		}
+
+		CanvasSlot->SetSize(MediaHoldBoxSize);
+	}
+	else if (bHasDialogueBoxSizeBeforeHold)
+	{
+		CanvasSlot->SetSize(DialogueBoxSizeBeforeHold);
+		bHasDialogueBoxSizeBeforeHold = false;
+	}
+}
+
 void UStoryDialogueWidget::UpdateMediaSkipHint()
 {
+	ApplyMediaHoldBoxSize(bHoldingForMedia);
+
 	if (!ContinueHint)
 	{
 		return;
@@ -1420,7 +1468,12 @@ void UStoryDialogueWidget::UpdateMediaSkipHint()
 		return;
 	}
 
-	ContinueHint->SetText(bMediaSkipArmed ? MediaSkipConfirmText : MediaSkipHintText);
+	// Der laufende Cue darf den Hinweis benennen; sonst bleibt es beim Text des Widgets.
+	const FText& Hinweis = ActiveMediaCue.SkipHintText.IsEmpty()
+		? MediaSkipHintText
+		: ActiveMediaCue.SkipHintText;
+
+	ContinueHint->SetText(bMediaSkipArmed ? MediaSkipConfirmText : Hinweis);
 
 	// HitTestInvisible so the hint itself never eats the click it is asking for.
 	ContinueHint->SetVisibility(ESlateVisibility::HitTestInvisible);

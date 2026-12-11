@@ -100,6 +100,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Story|Camera")
 	void SetMouseDeflectionSuppressed(bool bSuppressed);
 
+	/**
+	 * Told by the stage whether this camera currently holds the player's view.
+	 *
+	 * Gemessen am DevVideo-Level: die Kamera fuhr korrekt an ihr Ziel, aber GetViewTarget() war
+	 * DefaultPawn_0 - im Netzspiel wandert der Pawn erst NACH dem Szenenstart ein und nimmt die
+	 * Sicht dabei mit. Einmal beim Start zu setzen reicht deshalb nicht, der Anspruch muss
+	 * gehalten werden. Siehe Tick.
+	 */
+	void SetOwnsViewTarget(bool bOwns);
+
 	/** Current player-applied deflection in degrees (yaw, pitch). Zero when fully recentred. */
 	UFUNCTION(BlueprintPure, Category = "Story|Camera")
 	FVector2D GetMouseDeflection() const { return FVector2D(MouseYawOffset, MousePitchOffset); }
@@ -163,6 +173,9 @@ private:
 	/** See ReturnToPose. Named for the pose so it does not read as the mouse deflection's return. */
 	bool bReturningToPose = false;
 
+	/** Drosselt die [KameraDiag]-Zeile auf eine Ausgabe je Sekunde. */
+	float DiagLogTimer = 0.f;
+
 	FVector ReturnLocation = FVector::ZeroVector;
 	FRotator ReturnRotation = FRotator::ZeroRotator;
 
@@ -187,6 +200,15 @@ private:
 	bool bHasLastMousePosition = false;
 
 	bool bMouseDeflectionSuppressed = false;
+
+	/** Siehe SetOwnsViewTarget. */
+	bool bOwnsViewTarget = false;
+
+	/** Die Ruecknahme wird gedrosselt geprueft, nicht in jedem Frame. */
+	float ViewTargetCheckTimer = 0.f;
+
+	/** Wie oft die Sicht schon zurueckgeholt werden musste - haengt im Log als Warnung. */
+	int32 ViewTargetReclaimCount = 0;
 
 	/** Per-instance noise offsets; two story cameras in one session must not wobble in lockstep. */
 	float SwayOffsets[6] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
