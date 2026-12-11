@@ -255,6 +255,8 @@ void AStoryAvatarActor::Tick(float DeltaSeconds)
 		CharacterMesh->SetMorphTarget(MouthMorphTarget, SlotWidget->GetMouthOpen() * MouthMorphScale);
 	}
 
+	TickProceduralMotion(DeltaSeconds);
+
 	// Blend-space avatars chase the speaking state rather than cutting to it. Only meaningful on
 	// the single-node path; an Anim Blueprint owns its own blending.
 	if (Animation.SpeakBlendSpace && CharacterMesh->GetAnimationMode() == EAnimationMode::AnimationSingleNode)
@@ -434,6 +436,82 @@ UStoryCharacterSlotWidget* AStoryAvatarActor::EnsureSlotWidget()
 	}
 
 	return SlotWidget;
+}
+
+bool AStoryAvatarActor::TickProceduralMotion(float DeltaSeconds)
+{
+	if (!bProceduralMotionWhenUnanimated || !CharacterMesh)
+	{
+		return false;
+	}
+
+	// Only for a mesh that would otherwise stand perfectly still. An Anim Blueprint or an authored
+	// idle is always left alone - a plugin that quietly shakes somebody else's animation is worse
+	// than one that does nothing.
+	//
+	// The mode alone is not the test: a SkeletalMeshComponent defaults to AnimationBlueprint mode
+	// with **no anim class set**, which animates nothing. Asking only for the mode excluded exactly
+	// the case this function exists for, and the first build produced no motion at all.
+	const bool bHasAnimBlueprint =
+		CharacterMesh->GetAnimationMode() == EAnimationMode::AnimationBlueprint
+		&& CharacterMesh->GetAnimClass() != nullptr;
+
+	const bool bDrivenElsewhere =
+		bHasAnimBlueprint
+		|| Animation.IdleAnim != nullptr
+		|| Animation.SpeakBlendSpace != nullptr;
+
+	if (bDrivenElsewhere)
+	{
+		return false;
+	}
+
+	if (!bMeshRestCaptured)
+	{
+		MeshRestLocation = CharacterMesh->GetRelativeLocation();
+		MeshRestRotation = CharacterMesh->GetRelativeRotation();
+		bMeshRestCaptured = true;
+	}
+
+	ProceduralPhase += DeltaSeconds;
+
+	// Eased rather than switched: a character that snaps into motion the instant a line starts
+	// reads as a glitch, not as somebody beginning to talk.
+	ProceduralSpeakBlend = FMath::FInterpTo(ProceduralSpeakBlend, bSpeaking ? 1.f : 0.f, DeltaSeconds, 3.5f);
+
+	const float Amount = FMath::Max(IdleMotionAmount, 0.f)
+		* FMath::Lerp(1.f, FMath::Max(SpeakMotionAmount, 1.f), ProceduralSpeakBlend);
+
+	// Three rates that do not divide into each other, so the loop never lands on itself and the
+	// motion does not read as a metronome.
+	const float Breath = FMath::Sin(ProceduralPhase * 1.13f);
+	const float SwayA  = FMath::Sin(ProceduralPhase * 0.67f);
+	const float SwayB  = FMath::Sin(ProceduralPhase * 0.41f + 1.7f);
+
+	// While speaking there is a faster nod on top - that is the part a viewer reads as talking.
+	const float Nod = FMath::Sin(ProceduralPhase * 5.9f) * ProceduralSpeakBlend;
+
+	const FVector Offset(
+		SwayB * 0.35f * Amount,
+		SwayA * 0.45f * Amount,
+		(Breath * 0.6f + Nod * 0.5f) * Amount);
+
+	const FRotator Twist(
+		(Breath * 0.35f + Nod * 1.10f) * Amount,   // Pitch: Atmen und Nicken
+		SwayA * 0.55f * Amount,                    // Yaw:   leichtes Drehen
+		SwayB * 0.30f * Amount);                   // Roll:  Gewichtsverlagerung
+
+	CharacterMesh->SetRelativeLocationAndRotation(MeshRestLocation + Offset, MeshRestRotation + Twist);
+
+	// Verbose, weil es pro Frame feuert. Ohne diese Zeile ist die Bewegung nicht nachweisbar:
+	// ein Standbild zeigt sie nicht, und eine Frame-Differenz ertrinkt in Raumlicht und
+	// Temporal-AA (beides gemessen). Aufruf: -LogCmds="LogStory Verbose".
+	UE_LOG(LogStory, Verbose,
+		TEXT("[Story] Avatar '%s' procedural: offset (%.2f, %.2f, %.2f) twist (%.2f, %.2f, %.2f) speak %.2f"),
+		*SpeakerId.ToString(), Offset.X, Offset.Y, Offset.Z,
+		Twist.Pitch, Twist.Yaw, Twist.Roll, ProceduralSpeakBlend);
+
+	return true;
 }
 
 void AStoryAvatarActor::HandleSlotSpeakingChanged(bool bIsSpeaking)
