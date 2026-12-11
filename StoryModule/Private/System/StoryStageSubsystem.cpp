@@ -234,6 +234,8 @@ void UStoryStageSubsystem::BeginStoryCamera(UObject* Owner, const FStoryCameraSe
 			PC->SetViewTargetWithBlend(StoryCamera, CameraSettings.BlendInSeconds, VTBlend_Cubic);
 		}
 
+		StoryCamera->SetOwnsViewTarget(true);
+
 		return;
 	}
 
@@ -288,6 +290,10 @@ void UStoryStageSubsystem::BeginStoryCamera(UObject* Owner, const FStoryCameraSe
 	{
 		PC->PlayerCameraManager->SetGameCameraCutThisFrame();
 	}
+
+	// Ab hier verteidigt die Kamera den Anspruch selbst; ein spaeter einwandernder Pawn wuerde ihn
+	// sonst stillschweigend uebernehmen. Siehe AStoryCameraActor::SetOwnsViewTarget.
+	Camera->SetOwnsViewTarget(true);
 
 	UE_LOG(LogStory, Log, TEXT("Story camera took the view target (blend %.2fs)."), CameraSettings.BlendInSeconds);
 }
@@ -353,6 +359,10 @@ void UStoryStageSubsystem::ReleaseCamera()
 		{
 			Restore = PC;
 		}
+
+		// Erst abmelden, dann zurueckgeben - sonst holt sich die Kamera die Sicht im naechsten
+		// Tick gleich wieder und die Ausblende kaeme nie zustande.
+		StoryCamera->SetOwnsViewTarget(false);
 
 		PC->SetViewTargetWithBlend(Restore, CameraSettings.BlendOutSeconds, VTBlend_Cubic);
 	}
@@ -427,6 +437,11 @@ void UStoryStageSubsystem::SetCameraFocusOverride(AActor* Target)
 
 	FocusOverride = Target;
 	bFocusOverridden = true;
+
+	// [FokusDiag] Siehe StoryDialogueWidget: eine fehlende StoryCamera schluckt den Schwenk hier
+	// stumm, das musste sichtbar werden.
+	UE_LOG(LogStory, Warning, TEXT("[FokusDiag] Override auf %s bei %s, Kamera=%d"),
+		*Target->GetName(), *Target->GetActorLocation().ToCompactString(), StoryCamera ? 1 : 0);
 
 	if (StoryCamera)
 	{
