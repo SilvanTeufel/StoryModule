@@ -274,6 +274,13 @@ void UStoryCharacterSlotWidget::StartVoice(USoundBase* VoiceOver)
 		return;
 	}
 
+	// Which recording actually started, for whom. Without this there is no way to tell a wired
+	// voice-over from a silent one: a missing sound plays nothing and reports nothing, and the
+	// log otherwise never mentions the asset at all.
+	UE_LOG(LogStory, Verbose, TEXT("[Story] Voice '%s' started for '%s' (%s)."),
+		*VoiceOver->GetName(), *SpeakerId.ToString(),
+		AttachTo ? TEXT("attached") : TEXT("2D"));
+
 	if (CharacterRow.LipSync.Mode == EStoryLipSyncMode::AudioEnvelope)
 	{
 		// This is the audio mixer's runtime envelope follower, not the cook-time

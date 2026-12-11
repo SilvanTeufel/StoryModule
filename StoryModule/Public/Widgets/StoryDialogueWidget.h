@@ -252,6 +252,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Text")
 	FText ContinueHintText;
 
+	/**
+	 * Groesse des Dialogkastens, solange ein Clip die Szene haelt.
+	 *
+	 * Waehrend eines Video-Beats steht nur der Skip-Hinweis darin - der Kasten in voller
+	 * Groesse verdeckt dabei einen guten Teil des Films. Null laesst ihn unveraendert.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Media")
+	FVector2D MediaHoldBoxSize = FVector2D(360.f, 64.f);
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Story|Input")
 	bool bClickAdvances = true;
 
@@ -436,6 +445,12 @@ private:
 	/** First click on a skippable clip arms it; the second one takes it. See MediaSkipHintText. */
 	bool bMediaSkipArmed = false;
 
+	/** Groesse des Dialogkastens vor dem Videohalt, um sie danach wiederherzustellen. */
+	FVector2D DialogueBoxSizeBeforeHold = FVector2D::ZeroVector;
+
+	/** Ob DialogueBoxSizeBeforeHold einen gueltigen Wert traegt. */
+	bool bHasDialogueBoxSizeBeforeHold = false;
+
 	/** Counts the armed skip back down to unarmed. */
 	float MediaSkipArmRemaining = 0.f;
 
@@ -525,6 +540,9 @@ private:
 
 	/** Puts the right prompt on the continue hint while a clip is holding the line. */
 	void UpdateMediaSkipHint();
+
+	/** Schrumpft den Dialogkasten waehrend eines Videohalts und stellt ihn danach wieder her. */
+	void ApplyMediaHoldBoxSize(bool bHolding);
 
 	/** Ends the wait: releases the gate, hands the camera back and stops the clip. */
 	void ReleaseMediaHold(bool bStopClip);
